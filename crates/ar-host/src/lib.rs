@@ -473,23 +473,38 @@ pub async fn run_with_bundle(
                 Ok(h) => h,
                 Err(_) => return,
             };
+            let mut was_audio_connected = false;
             while !*aud_shutdown.borrow() {
                 let Some(chunk) = audio_rx.next_chunk(Duration::from_millis(100)) else {
                     continue;
                 };
                 if aud_muted.load(Ordering::Acquire) {
+                    opus.clear_buffer();
                     continue;
                 }
                 let peer = rt.block_on(async { aud_peer.lock().await.clone() });
                 let Some(peer) = peer else {
+                    if was_audio_connected {
+                        was_audio_connected = false;
+                        opus.clear_buffer();
+                    }
                     continue;
                 };
                 if !peer.is_connected() {
+                    if was_audio_connected {
+                        was_audio_connected = false;
+                        opus.clear_buffer();
+                    }
                     continue;
+                }
+                if !was_audio_connected {
+                    was_audio_connected = true;
+                    opus.clear_buffer();
                 }
                 match opus.push_and_encode(&chunk) {
                     Ok(packets) => {
-                        for pkt in packets {
+                        let count = packets.len();
+                        for (idx, pkt) in packets.into_iter().enumerate() {
                             if let Err(err) = rt.block_on(peer.write_audio(
                                 pkt.data,
                                 Duration::from_millis(u64::from(pkt.frame_ms)),
@@ -497,6 +512,11 @@ pub async fn run_with_bundle(
                                 tracing::warn!("[audio] write_audio error: {err}");
                             } else {
                                 aud_counter.fetch_add(1, Ordering::Relaxed);
+                            }
+                            // If a 1024-sample rollover yields 2 packets from one chunk,
+                            // gently pace the second packet so NetEQ doesn't see a burst.
+                            if count > 1 && idx + 1 < count {
+                                std::thread::sleep(Duration::from_millis(8));
                             }
                         }
                     }

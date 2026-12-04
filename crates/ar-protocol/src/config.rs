@@ -28,8 +28,8 @@ impl Default for SessionConfig {
             fps: 30,
             // 2.5 Mbps keeps 720p crisp on iPhone while avoiding 2.4 GHz Wi-Fi stalls.
             video_bitrate_kbps: 2_500,
-            audio_bitrate_kbps: 96,
-            audio_frame_ms: 10,
+            audio_bitrate_kbps: 128,
+            audio_frame_ms: 20,
             prefer_hw_encoder: true,
             capture_window_id: None,
             monitor_index: 0,

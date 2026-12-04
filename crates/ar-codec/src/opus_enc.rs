@@ -1,7 +1,8 @@
 //! Pure-Rust RFC 6716 Opus stereo encoder (BSD-3-Clause via `opus1`).
 //!
-//! Uses **10 ms** frames (`480 samples/ch`) with a tight 20 ms max FIFO backlog
-//! so audio never drags video A/V sync behind on WebRTC.
+//! Uses standard **20 ms** WebRTC frames (`960 samples/ch`) so macOS CoreAudio's
+//! 1024-sample (~21.3 ms) chunks map smoothly 1:1 without packet bursts or
+//! premature FIFO drops.
 
 use crate::{CodecError, EncodedAudio};
 use ar_capture::AudioChunk;
@@ -9,8 +10,8 @@ use opus1::{Application, Bitrate, Channels, OpusEncoder, SampleRate};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 
-/// 10 ms @ 48 kHz = 480 samples per channel (960 interleaved f32 values).
-pub const OPUS_FRAME_SAMPLES_PER_CH: usize = 480;
+/// 20 ms @ 48 kHz = 960 samples per channel (1920 interleaved f32 values).
+pub const OPUS_FRAME_SAMPLES_PER_CH: usize = 960;
 pub const OPUS_CHANNELS: usize = 2;
 pub const OPUS_FRAME_FLOATS: usize = OPUS_FRAME_SAMPLES_PER_CH * OPUS_CHANNELS;
 
@@ -25,24 +26,30 @@ impl OpusAudioEncoder {
         let mut encoder = OpusEncoder::new(
             SampleRate::Hz48000,
             Channels::Stereo,
-            Application::RestrictedLowDelay,
+            Application::Audio,
         )
         .map_err(|e| CodecError::EncodingFailed(format!("opus init: {e:?}")))?;
 
-        let bps = bitrate_kbps.clamp(32, 256).saturating_mul(1_000);
+        let bps = bitrate_kbps.clamp(64, 256).saturating_mul(1_000);
         if let Some(nz) = NonZeroU32::new(bps) {
             encoder.set_bitrate(Bitrate::BitsPerSecond(nz));
         }
-        let _ = encoder.set_complexity(4);
+        let _ = encoder.set_complexity(5);
+        let _ = encoder.set_packet_loss_perc(5);
 
         Ok(Self {
             encoder,
-            fifo: VecDeque::with_capacity(OPUS_FRAME_FLOATS * 4),
+            fifo: VecDeque::with_capacity(OPUS_FRAME_FLOATS * 8),
             out_buf: vec![0u8; 4000],
         })
     }
 
-    /// Feed a captured PCM chunk and drain zero or more 10 ms Opus packets.
+    /// Clear any stale PCM samples when a client disconnects or audio is muted.
+    pub fn clear_buffer(&mut self) {
+        self.fifo.clear();
+    }
+
+    /// Feed a captured PCM chunk and drain zero or more smoothly-sized 20 ms Opus packets.
     pub fn push_and_encode(&mut self, chunk: &AudioChunk) -> Result<Vec<EncodedAudio>, CodecError> {
         if chunk.channels == 1 {
             for &s in &chunk.samples {
@@ -56,10 +63,11 @@ impl OpusAudioEncoder {
             }
         }
 
-        // Strict low-latency cap: drop stale audio beyond 30 ms.
-        let max_backlog = OPUS_FRAME_FLOATS * 3;
+        // Generous 120 ms ceiling: never trims normal 1024/2048-sample CoreAudio
+        // chunks, only protects against multi-hundred-ms stall backlog.
+        let max_backlog = OPUS_FRAME_FLOATS * 6;
         if self.fifo.len() > max_backlog {
-            let drop_count = (self.fifo.len() - OPUS_FRAME_FLOATS) & !1;
+            let drop_count = (self.fifo.len() - OPUS_FRAME_FLOATS * 2) & !1;
             self.fifo.drain(..drop_count);
         }
 
@@ -80,9 +88,9 @@ impl OpusAudioEncoder {
             packets.push(EncodedAudio {
                 data: self.out_buf[..written].to_vec(),
                 pts_us,
-                frame_ms: 10,
+                frame_ms: 20,
             });
-            pts_us = pts_us.saturating_add(10_000);
+            pts_us = pts_us.saturating_add(20_000);
         }
 
         Ok(packets)
@@ -94,8 +102,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_48khz_stereo_pcm_into_10ms_opus_packets() {
-        let mut enc = OpusAudioEncoder::new(96).expect("opus encoder");
+    fn encodes_48khz_stereo_pcm_into_smooth_20ms_opus_packets_without_drops() {
+        let mut enc = OpusAudioEncoder::new(128).expect("opus encoder");
         let mut samples = Vec::with_capacity(1024 * 2);
         for i in 0..1024 {
             let v = ((i as f32) * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2;
@@ -108,9 +116,16 @@ mod tests {
             samples,
             pts_us: 1000,
         };
-        let first = enc.push_and_encode(&chunk).expect("encode 1");
-        assert_eq!(first.len(), 2);
-        assert_eq!(first[0].frame_ms, 10);
-        assert!(!first[0].data.is_empty());
+        // Feed 20 consecutive 1024-sample CoreAudio chunks (20480 samples -> 21.33 x 960 = 21 packets)
+        let mut total_packets = 0usize;
+        for _ in 0..20 {
+            let pkts = enc.push_and_encode(&chunk).expect("encode");
+            for p in &pkts {
+                assert_eq!(p.frame_ms, 20);
+                assert!(!p.data.is_empty());
+            }
+            total_packets += pkts.len();
+        }
+        assert_eq!(total_packets, 21, "no samples may be silently dropped from FIFO");
     }
 }

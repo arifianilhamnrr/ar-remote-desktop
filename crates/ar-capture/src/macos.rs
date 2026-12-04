@@ -74,9 +74,10 @@ impl CaptureChannels {
     fn new() -> Self {
         Self {
             // Capacity 1 video (strictly newest frame, zero capture backlog)
-            // and capacity 3 audio (~30-60 ms max) so A/V sync never drags video.
+            // and capacity 8 audio (~160 ms safety cushion so OS scheduler jitter
+            // never drops an audio chunk and causes audible pops/jitter).
             video: Mutex::new(BoundedQueue::new(1)),
-            audio: Mutex::new(BoundedQueue::new(3)),
+            audio: Mutex::new(BoundedQueue::new(8)),
             video_ready: Condvar::new(),
             audio_ready: Condvar::new(),
         }
