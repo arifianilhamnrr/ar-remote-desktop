@@ -1,0 +1,24 @@
+[package]
+name = "ar-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Local signaling, discovery and media transport contracts (WebRTC backend next)"
+
+[dependencies]
+ar-capture.workspace = true
+ar-protocol.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+ureq.workspace = true
+mdns-sd.workspace = true
+webrtc.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+rtc.workspace = true

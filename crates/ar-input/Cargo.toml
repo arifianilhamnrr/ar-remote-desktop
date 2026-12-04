@@ -1,0 +1,12 @@
+[package]
+name = "ar-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Normalized remote input injection contracts per host platform"
+
+[dependencies]
+ar-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true

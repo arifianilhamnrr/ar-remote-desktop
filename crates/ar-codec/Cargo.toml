@@ -1,0 +1,23 @@
+[package]
+name = "ar-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Video/audio encoder traits, 1-frame hardware probe and software fallback policy"
+
+[dependencies]
+ar-capture.workspace = true
+ar-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+openh264.workspace = true
+opus1.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-foundation.workspace = true
+objc2-video-toolbox.workspace = true

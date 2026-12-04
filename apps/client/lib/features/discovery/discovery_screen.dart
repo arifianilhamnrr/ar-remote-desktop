@@ -1,0 +1,561 @@
+import 'package:flutter/material.dart';
+
+import '../../core/rust_bridge.dart';
+import '../../src/bridge/generated/api.dart'
+    show DeviceDto, HealthReportDto, TelemetryDto;
+import '../../theme/brutal_tokens.dart';
+import '../../theme/brutal_widgets.dart';
+import '../settings/settings_screen.dart';
+import '../stage/stage_screen.dart';
+import 'qr_scanner_screen.dart';
+
+/// Layar 1 — Radar & Host Discovery (docs/DESIGN.md).
+///
+/// Supports 1-step QR scan (auto-pair + instant mirror), mDNS LAN auto-radar
+/// with 6-digit PIN modal, and manual IP fallback.
+class DiscoveryScreen extends StatefulWidget {
+  const DiscoveryScreen({
+    super.key,
+    required this.health,
+    this.loopback,
+    this.protocolOk,
+    this.autoDiscover = true,
+  });
+
+  final HealthReportDto health;
+  /// Injectable in widget tests so no native library is required.
+  final TelemetryDto? loopback;
+  final bool? protocolOk;
+  final bool autoDiscover;
+
+  @override
+  State<DiscoveryScreen> createState() => _DiscoveryScreenState();
+}
+
+class _DiscoveryScreenState extends State<DiscoveryScreen> {
+  List<DeviceDto> _devices = const [];
+  bool _discovering = false;
+  bool _pairing = false;
+  String? _bannerError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoDiscover) {
+      _discover();
+    }
+  }
+
+  Future<void> _discover() async {
+    if (_discovering) return;
+    setState(() {
+      _discovering = true;
+      _bannerError = null;
+    });
+    try {
+      final devices = await RustBridge.discoverHosts(timeoutMs: 2500);
+      if (!mounted) return;
+      setState(() {
+        _devices = devices;
+        _discovering = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _discovering = false;
+        _bannerError = 'mDNS scan error: $error';
+      });
+    }
+  }
+
+  /// 1-step QR flow: Scan QR -> POST /pair/qr (using QR secret token) -> open Live Stage.
+  Future<void> _scanAndConnect() async {
+    final uri = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(builder: (_) => const QrScannerScreen()),
+    );
+    if (uri == null || !mounted) return;
+
+    setState(() {
+      _pairing = true;
+      _bannerError = null;
+    });
+    try {
+      final qr = RustBridge.decodePairingUri(uri);
+      final result = await RustBridge.pairWithQr(
+        uri: uri,
+        pubkey: 'ios-ar-client',
+      );
+      if (!mounted) return;
+      final token = result.sessionToken;
+      if (!result.accepted || token == null || token.isEmpty) {
+        setState(() {
+          _pairing = false;
+          _bannerError = 'Pairing ditolak oleh host.';
+        });
+        return;
+      }
+      setState(() => _pairing = false);
+      _openStage(
+        hostName: qr.hostId,
+        hostIp: qr.ips.first,
+        hostPort: qr.port,
+        sessionToken: token,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _pairing = false;
+        _bannerError = 'QR Pair gagal: $error\nPastikan iPhone & laptop di Wi-Fi yang sama dan QR belum expired.';
+      });
+    }
+  }
+
+  void _openPinModal({
+    required String hostName,
+    required String ip,
+    required int port,
+  }) {
+    final pinController = TextEditingController();
+    showBrutalSheet<void>(
+      context: context,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('PAIR WITH $hostName', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 6),
+            BrutalBadge(label: '$ip:$port', color: BrutalColors.blue, small: true),
+            const SizedBox(height: 16),
+            TextField(
+              controller: pinController,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              autofocus: true,
+              style: BrutalTokens.mono.copyWith(fontSize: 22),
+              decoration: const InputDecoration(
+                labelText: '6-DIGIT PIN DI LAPTOP',
+                hintText: '123456',
+                filled: true,
+                fillColor: BrutalColors.white,
+                border: OutlineInputBorder(
+                  borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            BrutalButton(
+              label: 'PAIR & MIRROR →',
+              variant: BrutalVariant.mint,
+              expanded: true,
+              onPressed: () async {
+                final pin = pinController.text.trim();
+                Navigator.pop(context);
+                await _pairWithPinAndOpen(
+                  hostName: hostName,
+                  ip: ip,
+                  port: port,
+                  pin: pin,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openManualModal() {
+    final ipController = TextEditingController();
+    final portController = TextEditingController(text: '7878');
+    final pinController = TextEditingController();
+
+    showBrutalSheet<void>(
+      context: context,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('MANUAL IP CONNECT', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 14),
+            TextField(
+              controller: ipController,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'LAPTOP IP (atau paste PAIR URI)',
+                hintText: '192.168.0.101',
+                filled: true,
+                fillColor: BrutalColors.white,
+                border: OutlineInputBorder(
+                  borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: portController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'PORT',
+                      filled: true,
+                      fillColor: BrutalColors.white,
+                      border: OutlineInputBorder(
+                        borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    controller: pinController,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: '6-DIGIT PIN',
+                      counterText: '',
+                      filled: true,
+                      fillColor: BrutalColors.white,
+                      border: OutlineInputBorder(
+                        borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            BrutalButton(
+              label: 'CONNECT & MIRROR →',
+              variant: BrutalVariant.primary,
+              expanded: true,
+              onPressed: () async {
+                final rawInput = ipController.text.trim();
+                final pin = pinController.text.trim();
+                final port = int.tryParse(portController.text.trim()) ?? 7878;
+                Navigator.pop(context);
+
+                if (rawInput.startsWith('arremote://pair')) {
+                  try {
+                    final qr = RustBridge.decodePairingUri(rawInput);
+                    if (pin.isEmpty) {
+                      setState(() => _pairing = true);
+                      final res = await RustBridge.pairWithQr(
+                        uri: rawInput,
+                        pubkey: 'ios-ar-client',
+                      );
+                      if (!mounted) return;
+                      setState(() => _pairing = false);
+                      if (res.accepted && res.sessionToken != null) {
+                        _openStage(
+                          hostName: qr.hostId,
+                          hostIp: qr.ips.first,
+                          hostPort: qr.port,
+                          sessionToken: res.sessionToken!,
+                        );
+                      }
+                    } else {
+                      await _pairWithPinAndOpen(
+                        hostName: qr.hostId,
+                        ip: qr.ips.first,
+                        port: qr.port,
+                        pin: pin,
+                      );
+                    }
+                  } catch (e) {
+                    if (mounted) setState(() => _bannerError = 'URI tidak valid: $e');
+                  }
+                } else if (rawInput.isNotEmpty) {
+                  await _pairWithPinAndOpen(
+                    hostName: rawInput,
+                    ip: rawInput,
+                    port: port,
+                    pin: pin,
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pairWithPinAndOpen({
+    required String hostName,
+    required String ip,
+    required int port,
+    required String pin,
+  }) async {
+    setState(() {
+      _pairing = true;
+      _bannerError = null;
+    });
+    try {
+      final res = await RustBridge.pairWithPin(
+        ip: ip,
+        port: port,
+        pin: pin,
+        pubkey: 'ios-ar-client',
+      );
+      if (!mounted) return;
+      setState(() => _pairing = false);
+      final token = res.sessionToken;
+      if (res.accepted && token != null && token.isNotEmpty) {
+        _openStage(
+          hostName: hostName,
+          hostIp: ip,
+          hostPort: port,
+          sessionToken: token,
+        );
+      } else {
+        setState(() => _bannerError = 'PIN ditolak oleh host.');
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _pairing = false;
+        _bannerError = 'Pair gagal ($ip:$port): $error';
+      });
+    }
+  }
+
+  void _openStage({
+    required String hostName,
+    required String hostIp,
+    required int hostPort,
+    required String sessionToken,
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StageScreen(
+          telemetry: widget.loopback ?? RustBridge.loopbackSelfTest(),
+          hostName: hostName,
+          hostIp: hostIp,
+          hostPort: hostPort,
+          sessionToken: sessionToken,
+        ),
+      ),
+    );
+  }
+
+  Color _osColor(String badge) => switch (badge) {
+        'MACOS' => BrutalColors.blue,
+        'LINUX' || 'CACHYOS' => BrutalColors.mint,
+        'WIN' => BrutalColors.yellow,
+        _ => BrutalColors.paperAlt,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final fallbackTelemetry = widget.loopback ?? RustBridge.loopbackSelfTest();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('AR // REMOTE', style: Theme.of(context).textTheme.titleLarge),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: BrutalBadge(
+              label: widget.health.ok ? 'WIFI LAN' : 'CORE ERR',
+              color: widget.health.ok ? BrutalColors.mint : BrutalColors.danger,
+              small: true,
+            ),
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Hero CTA per docs/DESIGN.md
+            BrutalButton(
+              label: _pairing ? 'PAIRING TO LAPTOP...' : '⊞ SCAN QR CODE',
+              icon: Icons.qr_code_scanner,
+              expanded: true,
+              onPressed: () {
+                if (!_pairing) _scanAndConnect();
+              },
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Buka AR Remote Desktop Host di laptop, tekan START, lalu scan QR untuk langsung mirror + facecam.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+
+            if (_bannerError != null) ...[
+              const SizedBox(height: 16),
+              BrutalCard(
+                color: BrutalColors.orange,
+                child: Text(
+                  _bannerError!,
+                  style: BrutalTokens.mono.copyWith(fontSize: 12),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('LAPTOP DI WI-FI LOKAL', style: Theme.of(context).textTheme.titleLarge),
+                BrutalButton(
+                  label: _discovering ? 'SCAN...' : 'REFRESH',
+                  icon: Icons.radar,
+                  small: true,
+                  variant: BrutalVariant.blue,
+                  onPressed: () {
+                    if (!_discovering) _discover();
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            if (_devices.isEmpty)
+              BrutalCard(
+                color: BrutalColors.paperAlt,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _discovering
+                          ? 'Mencari laptop di jaringan lokal (mDNS)...'
+                          : 'Belum ada laptop terdeteksi otomatis.',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Pastikan AR Remote Desktop Host sedang berjalan di Wi-Fi yang sama, atau gunakan tombol SCAN QR CODE di atas.',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ],
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (final device in _devices)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: BrutalCard(
+                        color: BrutalColors.white,
+                        onTap: () {
+                          if (device.addresses.isEmpty) return;
+                          _openPinModal(
+                            hostName: device.name,
+                            ip: device.addresses.first,
+                            port: device.port,
+                          );
+                        },
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      BrutalBadge(
+                                        label: device.osBadge,
+                                        color: _osColor(device.osBadge),
+                                        small: true,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          device.name,
+                                          style: Theme.of(context).textTheme.titleMedium,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${device.addresses.isEmpty ? "-" : device.addresses.first}:${device.port}',
+                                    style: BrutalTokens.mono.copyWith(fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            const BrutalBadge(
+                              label: 'CONNECT →',
+                              color: BrutalColors.yellow,
+                              small: true,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: BrutalButton(
+                    label: '+ MANUAL IP',
+                    icon: Icons.lan,
+                    small: true,
+                    expanded: true,
+                    variant: BrutalVariant.ghost,
+                    onPressed: _openManualModal,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: BrutalButton(
+                    label: 'SETTINGS',
+                    icon: Icons.settings,
+                    small: true,
+                    expanded: true,
+                    variant: BrutalVariant.ghost,
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SettingsScreen(health: widget.health),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            BrutalButton(
+              label: 'TEST FACECAM STUDIO (OFFLINE)',
+              icon: Icons.face_retouching_natural,
+              small: true,
+              expanded: true,
+              variant: BrutalVariant.mint,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => StageScreen(telemetry: fallbackTelemetry),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

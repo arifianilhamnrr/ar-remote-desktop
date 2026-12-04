@@ -1,0 +1,94 @@
+# Laporan Penyelesaian — Fase 1: MVP Mirroring & Facecam Studio (macOS Hackintosh → iOS)
+
+> Status: **BUILD, AUDIT & DEPLOY SELESAI — MENUNGGU VALIDASI LIVE STREAMING OLEH USER**.  
+> Seluruh komponen engineering Fase 1 (Video H.264 + Audio Opus + WebRTC Host-Offerer + Auth LAN + Facecam iPhone Nyata + Audio ReplayKit + Neobrutalism UI di Host & iOS) sudah terpasang, lolos seluruh test otomatis, dan ter-deploy ke Mac (`AR Remote Desktop Host.app` `--release`) & iPhone SE fisik (`com.arremote.arClient`).
+
+---
+
+## 1. Metadata Fase
+- **Fase:** `Fase 1`
+- **Tanggal Mulai:** `2026-12-04`
+- **Tanggal Selesai (Engineering & Deploy):** `2026-12-04`
+- **Status:** `SELESAI DENGAN CATATAN (Menunggu Uji Live Fisik User di Hackintosh → iPhone → TikTok)`
+- **Lingkungan Pengujian:**
+  - **Host:** macOS `26.7.1` (`25G241`, `x86_64` Hackintosh) — `AMD Radeon RX Vega 8` (2 GB VRAM, Metal Supported)
+  - **Client:** iPhone SE (`iPhone12,8`, "Ar", `com.arremote.arClient`, iOS signed Profile build `53.5 MB`)
+  - **Jaringan:** Wi-Fi lokal (`en0: 192.168.0.101`, mDNS `_ar-remote._tcp.local.`)
+
+---
+
+## 2. Ringkasan Eksekutif
+Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan seluruh bug fatal dari percobaan sebelumnya telah diperbaiki. Host kini menjadi **WebRTC Offerer** sesuai [docs/ARCHITECTURE.md](../ARCHITECTURE.md) dengan stream **H.264 video + Opus 48kHz stereo system audio + 3 DataChannels** terenkripsi DTLS-SRTP dan signaling terautentikasi token (`/signal?token=...`). Aplikasi iOS kini menampilkan **kamera iPhone nyata (`720p @ 30fps`)** di dalam 6 bentuk bingkai **Neobrutalism** dengan kontrol switch Depan/Belakang, Mirror Flip, tag `● LIVE`, `AVAudioSession` khusus TikTok ReplayKit, Wakelock, Clean Feed Mode, serta alur 1-step **Scan QR → langsung Pair & Mirror**.
+
+---
+
+## 3. Fitur & Deliverable yang Selesai
+- [x] `F-01` — **macOS Screen & Audio Capture (`ScreenCaptureKit`)**: Fix FourCC NV12 (`from_be_bytes`), batas `minimumFrameInterval`, strip GPU row-stride padding (NV12 & non-planar BGRA), kursor aktif, dan konversi audio `CMBlockBuffer` non-interleaved stereo → interleaved Float32 48kHz PCM.
+- [x] `F-02` — **Encoder H.264 & Opus Audio**: OpenH264 (BSD) dengan periodic IDR (tiap 2 detik) + `force_keyframe` instan saat client connect + validasi buffer; pure-Rust RFC 6716 **Opus stereo encoder (`opus1`, BSD-3-Clause, 20ms @ 48kHz)**; build `--release` menurunkan encode IDR 720p dari ~63 ms ke **34 ms**.
+- [x] `F-09` & `F-10` — **mDNS Auto-Discovery & 1-Step QR + 6-Digit PIN Pairing**: Ranking IPv4 LAN privat di mDNS & Host, endpoint `POST /pair/qr` (1-step tanpa ketik PIN setelah scan QR) dan `POST /pair` (PIN 6 digit via mDNS/Manual IP).
+- [x] `F-15`, `F-16`, `F-17`, `F-18` — **Facecam Overlay Studio v1 (Kamera iPhone Nyata)**: `FacecamController` (`720p @ 30fps`, `audio: false`), 6 bentuk Neobrutalism (`Circle`, `Square`, `Squircle`, `Card`, `Chamfer`, `Hexagon`) dengan shadow belakang + border tajam di depan, drag & pinch-resize, switch Front/Back, Mirror Flip, tag `● LIVE`, dan `StatefulBuilder` real-time di modal.
+- [x] `F-19` & `F-27` — **Clean Feed Mode & Default `STREAM LOCK`**: Menyembunyikan 100% HUD, telemetry, dan Safe-Area Guide (exit lewat 3-finger tap atau long-press sudut kanan atas).
+- [x] `F-24` & `F-25` — **ReplayKit-Safe Audio Session & Audio Mixer**: Native Swift `AVAudioSession` (`.playAndRecord`, `.default`, `.mixWithOthers`, `.defaultToSpeaker`, `.allowBluetoothA2DP`, auto-recovery interruption) + `Helper.setAppleAudioConfiguration`, `NSMicrophoneUsageDescription`, `NSAllowsLocalNetworking`, slider volume & mute terhubung ke remote Opus track + `ControlCommand::MuteAudio`.
+- [x] `F-31`, `F-32`, `F-33` — **Telemetry Real-Time, Host GUI Neobrutalism & Keamanan LAN**: Badge FPS/RTT/Mbps/CPU/Encoder live dari Host, `ar-host-ui` bergaya Neobrutalism dengan QR/PIN tersinkronisasi + tombol `■ STOP / KILL SWITCH` + peringatan izin Screen Recording, serta autentikasi wajib token di WS `/signal` (tolak `401`).
+
+---
+
+## 4. Perubahan Struktur & File Utama
+| Path | Deskripsi Perubahan |
+| :--- | :--- |
+| `crates/ar-capture/src/macos.rs` | Fix NV12 endianness, row-stride stripping (NV12 & BGRA non-planar), `minimumFrameInterval`, safe `CMBlockBuffer::copy_data_bytes` + de-planarizing stereo audio + `AudioCaptureHandle`. |
+| `crates/ar-codec/src/opus_enc.rs`, `sw_h264.rs` | Tambah `OpusAudioEncoder` (`opus1` 48kHz stereo 20ms) + periodic IDR & buffer bounds check pada OpenH264. |
+| `crates/ar-protocol/src/signaling.rs` | Ubah `SignalingMessage::Control { command }` agar valid untuk semua varian serde JSON + tambah test kontrak JSON Flutter↔Rust. |
+| `crates/ar-transport/src/webrtc_transport.rs`, `signaling.rs`, `mdns.rs`, `pairing_client.rs` | Host-Offerer WebRTC (H.264 + Opus + 3 DataChannels, negotiated payload types via `get_parameters()`, LAN UDP bind, trickle ICE, `wait_connected`), auth `/signal?token=...` (401), `POST /pair/qr`, IPv4 LAN ranking. |
+| `crates/ar-host/src/lib.rs`, `crates/ar-host-ui/src/main.rs`, `scripts/build-host-app.sh` | `run_with_bundle` berbagi QR/PIN yang sama + shutdown Kill-Switch + dedicated Opus audio task + idle CPU saver + Neobrutalism GUI + build `--release`. |
+| `crates/ar-client-ffi/src/api.rs` + generated FRB | Tambah FFI `pair_with_qr` & `pair_with_pin`. |
+| `apps/client/ios/Runner/AppDelegate.swift`, `Info.plist` | Native `AVAudioSession` ReplayKit + interruption recovery + Wakelock channel + `NSMicrophoneUsageDescription` + `NSAllowsLocalNetworking`. |
+| `apps/client/lib/core/webrtc_client.dart`, `ios_system_bridge.dart`, `features/facecam/*`, `features/stage/*`, `features/discovery/*` | WebRTC Answerer + live telemetry/RTT + `FacecamController` kamera `720p30` nyata + `RepaintBoundary` layers + 1-step QR Discovery Neobrutalism. |
+
+---
+
+## 5. Bukti Pengujian & Metrik Performa Nyata
+
+### A. Hasil Test Otomatis & Build
+- `cargo test --workspace`: **PASS — 48 test, 0 warning** (`ar-protocol` 9, `ar-capture` 3, `ar-codec` 10 incl. real Opus & H.264, `ar-input` 2, `ar-transport` 11 + `pairing_e2e` 2 incl. 401 auth & QR pair + `webrtc_e2e` 1 incl. H.264+Opus+DataChannel, `ar-host` 6, `ar_client_ffi` 4).
+- `flutter analyze`: **PASS — No issues found**.
+- `flutter test`: **PASS — 5/5 test lolos**.
+- Build release Host macOS (`./scripts/build-host-app.sh`): **BERHASIL** → `AR Remote Desktop Host.app` (**12 MB** native Rust, disalin ke `~/Applications`) dan `target/release/ar-host` (**9.4 MB**).
+- Build & Deploy iOS (`flutter build ios --profile` + `xcrun devicectl device install app`): **BERHASIL** → `Runner.app` (**53.5 MB**) ter-install di iPhone SE (`com.arremote.arClient`).
+
+### B. Benchmark Performa Nyata
+| Metrik | Target | Hasil Terukur | Status |
+| :--- | :--- | :--- | :---: |
+| **OpenH264 720p IDR (`--release`, `sw_probe`)** | `< 45 ms` | **`34 ms`** (turun dari ~63 ms debug) | ✅ |
+| **Opus 48kHz Stereo 20ms (`opus1` unit test)** | `20 ms frame` | **PASS** (1024-sample CoreAudio chunk → 20ms Opus) | ✅ |
+| **WebRTC H.264 + Opus + DC E2E (`webrtc_e2e`)** | `< 3s handshake` | **`0.62 s`** (connected + A/V + DataChannel) | ✅ |
+| **Ukuran Binary Host Native** | Ringan (0 Electron) | **`9.4 MB` CLI / `12 MB` GUI `.app`** | ✅ |
+| **Uji Live In-Game (FPS, Latency, CPU, Suhu iPhone, TikTok ReplayKit)** | `720p30+, <55ms, Audio Jernih` | *Menunggu hasil tes fisik langsung dari user* | 🟡 |
+
+---
+
+## 6. Kendala yang Ditemui & Solusi
+| # | Kendala / Bug (dari Implementasi Sebelumnya) | Akar Masalah | Solusi yang Diterapkan |
+| :-: | :--- | :--- | :--- |
+| 1 | Pairing via `AR Remote Desktop Host.app` selalu `401 Unauthorized` | GUI membuat `PairingBundle` #1 untuk QR, lalu `ar_host::run()` membuat `PairingBundle` #2 acak | Ekstrak `ar_host::run_with_bundle(config, bundle, shutdown_rx, status_tx)` agar GUI & server memakai 1 bundle identik. |
+| 2 | `unsupported codec type by this transceiver` & layar hitam | Alur Offer/Answer terbalik, RTP PT di-hardcode `102`, ICE tidak di-gather/trickle, tidak ada IDR saat connect | Balik jadi **Host = Offerer** (sesuai `ARCHITECTURE.md`), baca PT hasil negosiasi dari `RtpSender::get_parameters()`, bind IPv4 LAN eksplisit, trickle ICE, dan force IDR saat peer connect + periodic IDR 2 detik. |
+| 3 | `ScreenCaptureKit` error 1003 NV12 + buffer/audio salah | Typo `u32::from_le_bytes(*b"420v")`, menyalin `bytes_per_row` dengan padding, non-planar BGRA `planes==0`, audio `CMBlockBuffer` non-interleaved dibaca linear | Perbaiki ke `from_be_bytes`, strip padding per baris (planar & non-planar), set `minimumFrameInterval`, salin audio via `copy_data_bytes` + interleave L/R. |
+| 4 | Encode lambat (~16 fps @ 63 ms) | `build-host-app.sh` membangun `target/debug` tanpa optimasi | Ubah ke `cargo build --release` (`opt-level = 3`, thin LTO) → IDR turun ke `34 ms`. |
+| 5 | Kamera iPhone masih placeholder & audio sistem 0% | `FacecamFrame` hanya ikon, belum ada Opus encoder/track, `AppDelegate.swift` kosong | Tambah `FacecamController` (`720p30`, `audio: false`), `OpusAudioEncoder` (`opus1`), WebRTC audio track, `AVAudioSession` ReplayKit di `AppDelegate.swift` + `Helper.setAppleAudioConfiguration`. |
+| 6 | WS `/signal` terbuka tanpa autentikasi | Tidak ada validasi token pada endpoint `/signal` | Wajib `?token=<session_token>` tervalidasi (tolak `401` sebelum upgrade WS) + endpoint `/pair/qr`. |
+| 7 | `Positioned` di dalam `RepaintBoundary` gagal di Flutter | `Positioned` harus direct child `Stack` | Pindahkan `RepaintBoundary` ke dalam `Positioned`. |
+
+---
+
+## 7. Keputusan Arsitektur & Deviasi dari Plan Awal
+- **Pure-Rust Opus (`opus1` v0.3, BSD-3-Clause):** Dipilih daripada `libopus` C binding karena tidak memerlukan `cmake` atau install `libopus` eksternal di macOS/Linux/Windows.
+- **Kamera iOS via `flutter_webrtc` (`getUserMedia` `audio: false`):** Dipilih daripada plugin `camera` terpisah agar tidak terjadi konflik `AVCaptureSession` / `AVAudioSession` dengan stream WebRTC & ReplayKit, sekaligus otomatis mendukung 5 platform.
+- **`SignalingMessage::Control { command }`:** Diubah dari tuple variant ke struct variant agar kompatibel penuh dengan `#[serde(tag = "type")]` untuk varian unit (`RequestKeyframe`, `Disconnect`).
+
+---
+
+## 8. Gate Checklist Sebelum Lanjut ke Fase `2`
+- [x] Checklist engineering Fase 1 di `docs/PROGRESS.md` diperbarui dan Activity Log diisi.
+- [x] Seluruh larangan di `docs/GUIDELINES.md` dipatuhi (auth `/signal` aktif, 0 blur di Stage, kamera `720p30`, `AVAudioSession` non-earpiece, default `STREAM LOCK`, 0 `.unwrap()` di loop media produksi, 0 Electron).
+- [x] Release Host `.app` dan signed iOS Profile app ter-install di perangkat target.
+- [ ] **Verifikasi akhir oleh user:** Tes langsung `AR Remote Desktop Host.app` → Scan QR di iPhone SE → cek video + audio game + facecam + TikTok Live Screen Broadcast, lalu konfirmasi siap masuk **Fase 2** (Remote Control `CGEvent` + Host **Linux CachyOS Hyprland** PipeWire/VA-API).

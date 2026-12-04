@@ -1,0 +1,88 @@
+# AR Remote Desktop — Progress Tracker & Phase Log
+
+> [!IMPORTANT]
+> **KEWAJIBAN UPDATE PROGRES (MANDATORY):**
+> 1. File ini **WAJIB diperbarui setiap kali** ada task/sub-task yang selesai, berubah status, atau menemui blocker.
+> 2. Setiap kali satu fase selesai **100%**, **WAJIB** membuat laporan lengkap di `docs/phases/FASE_<N>.md` (mengacu ke [TEMPLATE_FASE.md](./phases/TEMPLATE_FASE.md)) dan menautkannya pada tabel di bawah ini sebelum mulai mengerjakan fase berikutnya.
+
+**Terakhir Diperbarui:** `2026-12-04`  
+**Fase Aktif Saat Ini:** `Fase 1 — MVP Mirroring & Facecam Studio (macOS Hackintosh → iOS), BUILD & DEPLOY SELESAI (Menunggu Uji Live oleh User)`  
+**Lingkungan Build Aktif:** `macOS 26.7.1 (x86_64 Hackintosh)` • `AMD Radeon RX Vega 8` • Target Client: `iOS (iPhone SE, com.arremote.arClient)`
+
+---
+
+## 1. Dashboard Status Fase
+
+| Fase | Judul | Target Utama | Status | Laporan Fase |
+| :---: | :--- | :--- | :---: | :--- |
+| **Fase 0** | Fondasi Workspace, Bridge Rust ↔ Flutter & Neobrutalism Kit | macOS Hackintosh + iOS | ✅ SELESAI | [docs/phases/FASE_0.md](./phases/FASE_0.md) |
+| **Fase 1** | MVP Mirroring & Facecam Studio (Hackintosh → iOS) | macOS Hackintosh → iOS | 🟡 SIAP UJI LIVE | [docs/phases/FASE_1.md](./phases/FASE_1.md) |
+| **Fase 2** | Remote Desktop Control & Host Linux CachyOS (Hyprland) | macOS + CachyOS Hyprland → iOS | ⬜ Belum Mulai | `docs/phases/FASE_2.md` *(belum dibuat)* |
+| **Fase 3** | TikTok Live Pro Studio & USB Low-Latency Mode | macOS + CachyOS + iOS | ⬜ Belum Mulai | `docs/phases/FASE_3.md` *(belum dibuat)* |
+| **Fase 4** | Ekspansi Multi-Platform Penuh (Windows, Android, Desktop Client) | 5 Platform Penuh | ⬜ Belum Mulai | `docs/phases/FASE_4.md` *(belum dibuat)* |
+| **Fase 5** | Ekstensi Opsional (Remote Internet & Direct RTMP) | Semua Platform | ⬜ Belum Mulai | `docs/phases/FASE_5.md` *(belum dibuat)* |
+
+---
+
+## 2. Checklist Detail Per Fase
+
+### Fase 0 — Fondasi Workspace, Bridge Rust ↔ Flutter & Neobrutalism Kit
+- [x] Verifikasi `flutter doctor`, target Rust iOS (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), dan koneksi Xcode ke iPhone.
+- [x] Buat `.gitignore` dan struktur Cargo workspace (`crates/ar-protocol`, `ar-capture`, `ar-codec`, `ar-input`, `ar-transport`, `ar-host`, `ar-client-ffi` — package FFI: `ar_client_ffi`).
+- [x] Inisialisasi Flutter project (`apps/client`) untuk iOS, macOS, Linux, Windows, Android.
+- [x] Setup & verifikasi `flutter_rust_bridge` v2.13.0.
+- [x] Implementasi Neobrutalism Design System (`BrutalTheme`, `BrutalCard`, `BrutalButton`, `BrutalBadge`, `BrutalSheet`, `BrutalSlider`, `BrutalToggle`, 6 bentuk facecam, font offline `Space Grotesk` + `JetBrains Mono`).
+- [x] Deploy aplikasi kerangka ke iPhone fisik via Xcode & `xcrun devicectl`.
+- [x] **WAJIB:** Tulis laporan [docs/phases/FASE_0.md](./phases/FASE_0.md) dan update status tabel.
+
+### Fase 1 — MVP Mirroring & Facecam Studio (macOS Hackintosh → iOS)
+- [x] `ar-protocol`: Tipe signaling, QR payload, telemetry, session config, input event, dan kontrak JSON Dart↔Rust teruji (9 unit test lolos).
+- [x] `ar-capture` (macOS): Backend `ScreenCaptureKit` (`crates/ar-capture/src/macos.rs`) diperbaiki penuh — NV12 big-endian (`from_be_bytes`), batas `minimumFrameInterval` sesuai FPS, strip GPU row-stride padding (planar NV12 & non-planar BGRA), dan konversi audio `CMBlockBuffer` non-interleaved stereo → interleaved Float32 48kHz PCM + handle receiver audio independen (`F-01`).
+- [x] `ar-codec`: Probe VideoToolbox (`videotoolbox.rs`) + OpenH264 BSD low-latency dengan `intra_frame_period` periodik 2 detik + validasi buffer aman (`sw_h264.rs`, `34ms` IDR 720p di `--release`) + **Pure-Rust Opus stereo encoder (`opus1`, `opus_enc.rs`, 20ms @ 48kHz)** (`F-02`).
+- [x] `ar-transport` & `ar-host`: Arsitektur **Host = WebRTC Offerer** sesuai `ARCHITECTURE.md` (video H.264 + audio Opus + 3 DataChannels, negotiated payload types via `RtpSender::get_parameters`, bind LAN IPv4 non-link-local, trickle ICE, keyframe pulse otomatis saat peer connect + `RequestKeyframe`/`MuteAudio`), autentikasi wajib WS `/signal?token=...` (reject `401` tanpa token), 1-step `/pair/qr` & 6-digit `/pair`, mDNS IPv4 ranking (`F-09`, `F-10`, `F-31`, `F-33`).
+- [x] `ar-host-ui`: Sinkronisasi 1 `PairingBundle` antara QR GUI & server (memperbaiki bug 401), tema **Neobrutalism** penuh, indikator izin Screen Recording, status telemetry live, tombol `■ STOP / KILL SWITCH`, build **`--release`** (`AR Remote Desktop Host.app` 12 MB di root & `~/Applications`).
+- [x] `apps/client` (iOS): UI Discovery Neobrutalism bersih dengan 1-step **Scan QR → auto Pair & Mirror**, mDNS auto-radar + modal PIN 6-digit, Manual IP fallback; WebRTC Answerer + live Telemetry HUD + Wakelock + `RepaintBoundary` terpisah.
+- [x] Facecam Overlay Studio v1: **Kamera iPhone nyata `720p @ 30fps` (`audio: false`)** di `FacecamController` terpasang ke `FacecamFrame` (shadow belakang + border depan tajam), drag & pinch-resize, 6 bentuk, switch Front/Back, Mirror Flip, tag `● LIVE`, `StatefulBuilder` live preview di sheet (`F-15`–`F-18`).
+- [x] Clean Feed Mode (`F-19`, exit via 3-finger tap / long-press sudut kanan atas) & default `STREAM LOCK` (`F-27`).
+- [x] Native Swift `AVAudioSession` (`.playAndRecord` + `.default` + `.mixWithOthers` + `.defaultToSpeaker` + auto-recovery interruption) di `AppDelegate.swift` + `Helper.setAppleAudioConfiguration` + `NSMicrophoneUsageDescription` + `NSAllowsLocalNetworking` + Audio Mixer terhubung ke remote Opus track (`F-24`, `F-25`).
+- [x] Build signed iOS Profile app (`53.5 MB`) dan install langsung ke iPhone SE (`com.arremote.arClient`).
+- [ ] **Uji nyata oleh user:** Jalankan `AR Remote Desktop Host.app` di Hackintosh → Scan QR dari iPhone SE → verifikasi video + suara game + facecam + tes Screen Broadcast / TikTok Live, lalu lengkapi tabel metrik live di `docs/phases/FASE_1.md`.
+- [x] **WAJIB:** Tulis laporan [docs/phases/FASE_1.md](./phases/FASE_1.md) (bagian engineering & deploy selesai; kolom metrik uji live fisik siap dilengkapi pasca tes user).
+
+### Fase 2 — Remote Desktop Control & Host CachyOS (Hyprland)
+- [ ] `ar-input` (macOS): `CGEvent` mouse & keyboard injection + cek izin Accessibility.
+- [ ] `ar-capture` (Linux Hyprland): `xdg-desktop-portal-hyprland` (`ashpd` + `restore_token`) + PipeWire DMA-BUF video & system/per-app audio (`F-04`, `F-05`).
+- [ ] `ar-codec` (Linux): VA-API hardware encoder untuk AMD Radeon RX Vega 8 + NVENC opsional (`F-06`).
+- [ ] `ar-input` (Linux Hyprland): `libei` / `RemoteDesktop` portal + `/dev/uinput` fallback.
+- [ ] Client Remote Mode: Touchpad, direct-touch, virtual keyboard, dan OS Quick Keys (`F-28`, `F-29`).
+- [ ] Audio interruption recovery (`F-26`) & Host active indicator / kill-switch (`F-34`).
+- [ ] **WAJIB:** Tulis laporan `docs/phases/FASE_2.md` dan update status tabel di atas.
+
+### Fase 3 — TikTok Live Pro Studio & USB Low-Latency
+- [ ] TikTok Layout Presets: Landscape Full, Portrait `9:16` Split-Screen (pan/zoom game), Portrait Full-Crop (`F-20`).
+- [ ] TikTok Live Safe-Area Guide saat mode edit (`F-21`). *(Sudah ada versi dasar di Stage, penyempurnaan bersama preset 9:16 di Fase 3.)*
+- [ ] Saved Studio Presets per game (`F-22`).
+- [ ] USB Low-Latency auto-detect (`usbmuxd` / USB Tethering) (`F-13`).
+- [ ] Host Companion Mini-UI Neobrutalism + multi-monitor/window selector (`F-07`, `F-32`). *(Versi dasar sudah aktif di `ar-host-ui`, tambah pilih monitor/window di Fase 3.)*
+- [ ] **WAJIB:** Tulis laporan `docs/phases/FASE_3.md` dan update status tabel di atas.
+
+### Fase 4 — Ekspansi Multi-Platform Penuh
+- [ ] Host Windows: DXGI Desktop Duplication, WASAPI Loopback, NVENC/QSV/AMF, `SendInput` (`F-08`).
+- [ ] Client Android: CameraX + MediaCodec + audio mixing.
+- [ ] Client Desktop (macOS, Linux, Windows): Full keyboard, mouse presisi, clipboard sync (`F-30`).
+- [ ] **WAJIB:** Tulis laporan `docs/phases/FASE_4.md` dan update status tabel di atas.
+
+### Fase 5 — Ekstensi Opsional (Remote Internet & Direct RTMP)
+- [ ] Remote lintas internet (STUN/TURN / Tailscale) (`F-14`).
+- [ ] Direct RTMP Broadcast dari HP (`F-23`).
+- [ ] **WAJIB:** Tulis laporan `docs/phases/FASE_5.md` dan update status tabel di atas.
+
+---
+
+## 3. Activity Log
+
+| Tanggal | Fase | Ringkasan Perubahan | Oleh |
+| :--- | :---: | :--- | :--- |
+| `2026-12-04` | Setup | Cek lingkungan Hackintosh (`macOS 26.7.1 x86_64`, `AMD Radeon RX Vega 8`, toolchain lengkap). Memecah dokumentasi ke `PLAN.md`, `docs/ARCHITECTURE.md`, `docs/FEATURES.md`, `docs/DESIGN.md`, `docs/GUIDELINES.md`, `docs/PROGRESS.md`, dan `docs/phases/TEMPLATE_FASE.md`. | Agent |
+| `2026-12-04` | Fase 0 | Workspace 7 crate Rust + Flutter client FRB v2.13.0 + Neobrutalism kit + deploy iPhone fisik selesai. `docs/phases/FASE_0.md` ditulis. | Agent |
+| `2026-12-04` | Fase 1 | Audit penuh codebase dan perbaikan seluruh bug fatal: sinkronisasi QR/PIN `ar-host-ui`↔`ar_host::run_with_bundle` + tema Neobrutalism + Kill-Switch; fix `ScreenCaptureKit` NV12 `from_be_bytes`, stride stripping, BGRA non-planar, batas FPS, dan audio non-interleaved stereo; tambah pure-Rust Opus encoder (`opus1`) + periodic IDR OpenH264; balik WebRTC ke **Host = Offerer** (H.264 + Opus + 3 DataChannels, negotiated payload types, LAN IPv4 binding, trickle ICE, force keyframe on connect); tutup celah keamanan `/signal?token=...` (401 tanpa token) + 1-step `/pair/qr`; pasang **kamera iPhone nyata `720p30`** di `FacecamFrame`, `AVAudioSession` ReplayKit di `AppDelegate.swift` + `Helper.setAppleAudioConfiguration`, Wakelock, Audio Mixer aktif, Telemetry real-time, dan UI Discovery bersih. Total **48 Rust test PASS** (0 warning), **5 Flutter test PASS**, `flutter analyze` bersih. Build `--release` `AR Remote Desktop Host.app` (12 MB) + signed iOS Profile app (`53.5 MB`) ter-install di iPhone SE. Laporan `docs/phases/FASE_1.md` ditulis. | Agent |

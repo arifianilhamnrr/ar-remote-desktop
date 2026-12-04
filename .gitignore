@@ -1,0 +1,46 @@
+# Rust
+/target/
+**/target/
+Cargo.lock
+
+# Flutter / Dart
+**/.dart_tool/
+**/.packages
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/pubspec.lock
+**/ios/.symlinks/
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_assets/
+**/ios/Runner/GeneratedPluginRegistrant.*
+**/macos/Flutter/GeneratedPluginRegistrant.swift
+**/linux/flutter/generated_plugin_registrant.cc
+**/linux/flutter/generated_plugins.cmake
+**/windows/flutter/generated_plugin_registrant.cc
+**/windows/flutter/generated_plugin_registrant.h
+**/windows/flutter/generated_plugins.cmake
+
+# Code signing & secrets
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+**/ios/Runner/AppDelegate.swift.orig
+.dart_tool/
+.env
+*.local
+
+# macOS / IDE / Build Bundles
+.DS_Store
+.idea/
+.vscode/
+*.iml
+**/Pods/
+*.app/
+**/Podfile.lock
+
+# Logs
+*.log

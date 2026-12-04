@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ar-protocol",
+    "crates/ar-capture",
+    "crates/ar-codec",
+    "crates/ar-input",
+    "crates/ar-transport",
+    "crates/ar-host",
+    "crates/ar-client-ffi",
+    "crates/ar-host-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["AR Remote Desktop"]
+
+[workspace.dependencies]
+ar-protocol = { path = "crates/ar-protocol" }
+ar-capture = { path = "crates/ar-capture" }
+ar-codec = { path = "crates/ar-codec" }
+ar-input = { path = "crates/ar-input" }
+ar-transport = { path = "crates/ar-transport" }
+ar_client_ffi = { path = "crates/ar-client-ffi" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bincode = { version = "2", features = ["serde"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+toml = "0.9"
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+ureq = { version = "3", features = ["json"] }
+mdns-sd = "0.22"
+qrcode = "0.15"
+if-addrs = "0.15"
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-video-toolbox = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-core-graphics = "0.3"
+openh264 = "0.9"
+opus1 = "0.3"
+webrtc = "0.21"
+async-trait = "0.1"
+bytes = "1"
+rtc = "0.21"
+eframe = { version = "0.31", features = ["default_fonts"] }
+egui = "0.31"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+panic = "abort"

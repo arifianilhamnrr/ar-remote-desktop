@@ -1,0 +1,416 @@
+//! Native Neobrutalism Host Companion GUI (`AR Remote Desktop Host.app`).
+//!
+//! 100% native Rust (`eframe`/`egui`) — zero Electron/WebView overhead.
+//! Shares the exact `PairingBundle` (QR + 6-digit PIN + ephemeral token) with
+//! `ar_host::run_with_bundle`, renders the QR directly with crisp vector rects
+//! (immune to OpenGL texture quirks), shows live streaming telemetry, and
+//! provides an instant Kill-Switch stop button.
+
+use ar_host::config::HostConfig;
+use ar_host::{
+    default_pairing_bundle, request_screen_capture_permission, screen_capture_permission,
+    HostStatus, PairingBundle,
+};
+use eframe::egui;
+use qrcode::{Color, QrCode};
+use std::time::Duration;
+use tokio::sync::watch;
+
+// Neobrutalism palette (docs/DESIGN.md)
+const BG_PAPER: egui::Color32 = egui::Color32::from_rgb(255, 253, 245); // #FFFDF5
+const BG_ALT: egui::Color32 = egui::Color32::from_rgb(243, 239, 224); // #F3EFE0
+const INK_BLACK: egui::Color32 = egui::Color32::from_rgb(10, 10, 10); // #0A0A0A
+const ACCENT_YELLOW: egui::Color32 = egui::Color32::from_rgb(255, 229, 0); // #FFE500
+const ACCENT_MAGENTA: egui::Color32 = egui::Color32::from_rgb(255, 59, 127); // #FF3B7F
+const ACCENT_MINT: egui::Color32 = egui::Color32::from_rgb(0, 229, 153); // #00E599
+const ACCENT_BLUE: egui::Color32 = egui::Color32::from_rgb(77, 150, 255); // #4D96FF
+const ACCENT_ORANGE: egui::Color32 = egui::Color32::from_rgb(255, 122, 0); // #FF7A00
+
+struct QrMatrix {
+    modules: usize,
+    dark: Vec<bool>,
+}
+
+impl QrMatrix {
+    fn from_uri(uri: &str) -> Option<Self> {
+        let code = QrCode::new(uri).ok()?;
+        let modules = code.width();
+        let dark = code
+            .to_colors()
+            .into_iter()
+            .map(|c| c == Color::Dark)
+            .collect();
+        Some(Self { modules, dark })
+    }
+}
+
+struct HostApp {
+    running: bool,
+    bundle: Option<PairingBundle>,
+    qr: Option<QrMatrix>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    status_rx: Option<watch::Receiver<HostStatus>>,
+    last_status: HostStatus,
+    fps_60: bool,
+}
+
+impl Default for HostApp {
+    fn default() -> Self {
+        Self {
+            running: false,
+            bundle: None,
+            qr: None,
+            shutdown_tx: None,
+            status_rx: None,
+            last_status: HostStatus::default(),
+            fps_60: false,
+        }
+    }
+}
+
+impl HostApp {
+    fn start_host(&mut self) {
+        let mut config = HostConfig::default();
+        config.quality.fps = if self.fps_60 { 60 } else { 30 };
+        let bundle = default_pairing_bundle(&config);
+        self.qr = QrMatrix::from_uri(&bundle.qr.to_uri());
+        self.bundle = Some(bundle.clone());
+        self.running = true;
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (status_tx, status_rx) = watch::channel(HostStatus {
+            running: true,
+            screen_permission: screen_capture_permission(),
+            last_event: "Starting mDNS + signaling + WebRTC...".to_owned(),
+            ..HostStatus::default()
+        });
+        self.shutdown_tx = Some(shutdown_tx);
+        self.status_rx = Some(status_rx);
+
+        std::thread::spawn(move || {
+            match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => {
+                    if let Err(error) = runtime.block_on(ar_host::run_with_bundle(
+                        config,
+                        bundle,
+                        shutdown_rx,
+                        status_tx.clone(),
+                    )) {
+                        eprintln!("[ar-host-ui] {error}");
+                        status_tx.send_modify(|s| {
+                            s.running = false;
+                            s.last_event = format!("Host error: {error}");
+                        });
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[ar-host-ui] runtime: {error}");
+                    status_tx.send_modify(|s| {
+                        s.running = false;
+                        s.last_event = format!("Runtime error: {error}");
+                    });
+                }
+            }
+        });
+    }
+
+    fn stop_host(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(true);
+        }
+        self.running = false;
+        self.bundle = None;
+        self.qr = None;
+        self.last_status.running = false;
+        self.last_status.client_connected = false;
+        self.last_status.last_event = "Stopped via Kill-Switch".to_owned();
+    }
+}
+
+impl Drop for HostApp {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+/// Paint QR code directly as crisp vector rectangles (zero GPU texture upload).
+fn paint_qr(ui: &mut egui::Ui, matrix: &QrMatrix, display_side: f32) {
+    let quiet = 4usize;
+    let total_modules = matrix.modules + quiet * 2;
+    let cell = (display_side / total_modules as f32).floor().max(2.0);
+    let exact_side = cell * total_modules as f32;
+    let (rect, _response) =
+        ui.allocate_exact_size(egui::vec2(exact_side, exact_side), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+    for y in 0..matrix.modules {
+        for x in 0..matrix.modules {
+            if !matrix.dark[y * matrix.modules + x] {
+                continue;
+            }
+            let min = egui::pos2(
+                rect.min.x + (x + quiet) as f32 * cell,
+                rect.min.y + (y + quiet) as f32 * cell,
+            );
+            let cell_rect = egui::Rect::from_min_size(min, egui::vec2(cell, cell));
+            painter.rect_filled(cell_rect, 0.0, INK_BLACK);
+        }
+    }
+}
+
+fn brutal_card(ui: &mut egui::Ui, fill: egui::Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(3.0_f32, INK_BLACK))
+        .corner_radius(egui::CornerRadius::same(4))
+        .shadow(egui::Shadow {
+            offset: [4, 4],
+            blur: 0,
+            spread: 0,
+            color: INK_BLACK,
+        })
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 6.0).max(0.0));
+            add_contents(ui);
+        });
+}
+
+fn brutal_badge(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(2.0_f32, INK_BLACK))
+        .corner_radius(egui::CornerRadius::same(2))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text)
+                    .strong()
+                    .monospace()
+                    .size(11.5)
+                    .color(INK_BLACK),
+            );
+        });
+}
+
+fn brutal_button(ui: &mut egui::Ui, label: &str, fill: egui::Color32) -> egui::Response {
+    let btn = egui::Button::new(
+        egui::RichText::new(label)
+            .strong()
+            .size(14.5)
+            .color(INK_BLACK),
+    )
+    .fill(fill)
+    .stroke(egui::Stroke::new(3.0_f32, INK_BLACK))
+    .corner_radius(egui::CornerRadius::same(4))
+    .min_size(egui::vec2((ui.available_width() - 4.0).max(0.0), 42.0));
+    ui.add(btn)
+}
+
+impl eframe::App for HostApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.status_rx {
+            self.last_status = rx.borrow().clone();
+            if self.running && !self.last_status.running {
+                self.running = false;
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = BG_PAPER;
+        visuals.window_fill = BG_PAPER;
+        visuals.override_text_color = Some(INK_BLACK);
+        ctx.set_visuals(visuals);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG_PAPER).inner_margin(egui::Margin::same(18)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    // Header
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("AR // HOST")
+                                .strong()
+                                .size(24.0)
+                                .color(INK_BLACK),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (badge_txt, badge_col) = if self.last_status.client_connected {
+                                ("● STREAMING", ACCENT_MINT)
+                            } else if self.running {
+                                ("● WAITING IPHONE", ACCENT_YELLOW)
+                            } else {
+                                ("○ IDLE", BG_ALT)
+                            };
+                            brutal_badge(ui, badge_txt, badge_col);
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Screen Recording TCC permission alert (macOS)
+                    if !self.last_status.screen_permission {
+                        brutal_card(ui, ACCENT_ORANGE, |ui| {
+                            ui.label(
+                                egui::RichText::new("IZIN SCREEN RECORDING BELUM AKTIF!")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(INK_BLACK),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Aktifkan AR Remote Desktop Host di System Settings -> Privacy & Security -> Screen & System Audio Recording, lalu buka ulang app ini.",
+                                )
+                                .size(11.5)
+                                .color(INK_BLACK),
+                            );
+                            ui.add_space(8.0);
+                            if brutal_button(ui, "BUKA IZIN SCREEN RECORDING", ACCENT_YELLOW)
+                                .clicked()
+                            {
+                                let _ = request_screen_capture_permission();
+                                let _ = std::process::Command::new("open")
+                                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                                    .spawn();
+                            }
+                        });
+                        ui.add_space(12.0);
+                    }
+
+                    // Start / Kill-Switch controls
+                    if !self.running {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("TARGET FPS:").strong().monospace());
+                            if ui
+                                .selectable_label(
+                                    !self.fps_60,
+                                    egui::RichText::new("720p @ 30").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.fps_60 = false;
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.fps_60,
+                                    egui::RichText::new("720p @ 60").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.fps_60 = true;
+                            }
+                        });
+                        ui.add_space(8.0);
+                        if brutal_button(ui, "▶ START HOST (H.264 + OPUS)", ACCENT_YELLOW).clicked()
+                        {
+                            self.start_host();
+                        }
+                    } else if brutal_button(ui, "■ STOP HOST / KILL SWITCH", ACCENT_MAGENTA)
+                        .clicked()
+                    {
+                        self.stop_host();
+                    }
+
+                    ui.add_space(12.0);
+
+                    // Live Telemetry Card
+                    brutal_card(ui, egui::Color32::WHITE, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            brutal_badge(
+                                ui,
+                                &format!("{}:{}", self.last_status.lan_ip, self.last_status.port),
+                                ACCENT_BLUE,
+                            );
+                            brutal_badge(ui, self.last_status.encoder_mode.badge(), ACCENT_YELLOW);
+                            brutal_badge(
+                                ui,
+                                &format!("{:.0} FPS", self.last_status.encode_fps),
+                                ACCENT_MINT,
+                            );
+                            brutal_badge(
+                                ui,
+                                &format!("{:.1} MS", self.last_status.encode_time_ms),
+                                BG_ALT,
+                            );
+                            brutal_badge(
+                                ui,
+                                if self.last_status.audio_muted {
+                                    "AUDIO MUTED"
+                                } else {
+                                    "OPUS STEREO"
+                                },
+                                if self.last_status.audio_muted {
+                                    ACCENT_ORANGE
+                                } else {
+                                    ACCENT_MINT
+                                },
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(&self.last_status.last_event)
+                                .monospace()
+                                .size(11.5)
+                                .color(INK_BLACK),
+                        );
+                    });
+
+                    // Synchronized Vector QR + PIN Card
+                    if let Some(bundle) = &self.bundle {
+                        ui.add_space(14.0);
+                        brutal_card(ui, egui::Color32::WHITE, |ui| {
+                            ui.vertical_centered(|ui| {
+                                if let Some(matrix) = &self.qr {
+                                    paint_qr(ui, matrix, 236.0);
+                                }
+                                ui.add_space(10.0);
+                                brutal_badge(
+                                    ui,
+                                    &format!("PIN: {}", bundle.session.pin),
+                                    ACCENT_YELLOW,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Scan QR di iPhone -> langsung Pair & Mirror otomatis!",
+                                    )
+                                    .strong()
+                                    .size(12.0)
+                                    .color(INK_BLACK),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(bundle.qr.to_uri())
+                                        .monospace()
+                                        .size(9.5)
+                                        .color(INK_BLACK),
+                                );
+                            });
+                        });
+                    }
+                    ui.add_space(10.0);
+                });
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([460.0, 740.0])
+            .with_title("AR // HOST — Neobrutalism Companion"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "AR Remote Desktop — Host",
+        options,
+        Box::new(|_cc| Ok(Box::<HostApp>::default())),
+    )
+}
