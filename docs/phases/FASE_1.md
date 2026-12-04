@@ -77,6 +77,8 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 | 5 | Kamera iPhone masih placeholder & audio sistem 0% | `FacecamFrame` hanya ikon, belum ada Opus encoder/track, `AppDelegate.swift` kosong | Tambah `FacecamController` (`720p30`, `audio: false`), `OpusAudioEncoder` (`opus1`), WebRTC audio track, `AVAudioSession` ReplayKit di `AppDelegate.swift` + `Helper.setAppleAudioConfiguration`. |
 | 6 | WS `/signal` terbuka tanpa autentikasi | Tidak ada validasi token pada endpoint `/signal` | Wajib `?token=<session_token>` tervalidasi (tolak `401` sebelum upgrade WS) + endpoint `/pair/qr`. |
 | 7 | `Positioned` di dalam `RepaintBoundary` gagal di Flutter | `Positioned` harus direct child `Stack` | Pindahkan `RepaintBoundary` ke dalam `Positioned`. |
+| 8 | Viewfinder `SCAN PAIR QR` di iPhone dan ke-3 card `AR // HOST` di Mac tertutup kotak hitam solid | `BoxDecoration` transparan dengan `boxShadow` di Flutter mengisi area dalam kotak hitam; `Order::Background` di `egui` menimpa `CentralPanel` | Hapus `boxShadow` dari viewfinder transparan; ganti `brutal_card` ke `egui::Frame::shadow` + vector QR `paint_qr` + `ScrollArea` + tombol 1-klik izin Screen Recording. |
+| 9 | File tertimpa antar-sesi & belum ada version control | Repo belum pakai git | Inisialisasi local git (`main`, commit `28df855`) dengan `.gitignore` anti-artifact/rahasia. |
 
 ---
 
