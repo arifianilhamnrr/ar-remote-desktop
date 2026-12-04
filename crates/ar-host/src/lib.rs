@@ -128,12 +128,48 @@ impl PairingBundle {
     }
 }
 
-/// All routable LAN IPv4 addresses (RFC1918 prioritized, link-local excluded).
+/// Query the OS routing table (zero network packets sent) for the primary
+/// outbound IPv4 address owning the default route (e.g. Wi-Fi `en0`).
+fn default_route_ipv4() -> Option<std::net::Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("1.1.1.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => Some(v4),
+        _ => None,
+    }
+}
+
+/// Returns true for macOS/Linux virtual/tunnel/point-to-point interface names
+/// that an iPhone on Wi-Fi LAN cannot reach (e.g. `feth2572`, `utun*`, `awdl*`).
+fn is_virtual_interface(name: &str) -> bool {
+    const VIRTUAL_PREFIXES: &[&str] = &[
+        "lo", "feth", "utun", "awdl", "llw", "anpi", "ap", "bridge", "gif", "stf", "docker",
+        "veth", "virbr", "br-", "tun", "tap", "tailscale", "wg",
+    ];
+    VIRTUAL_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// All routable LAN IPv4 addresses, with the OS default-route Wi-Fi/LAN IP
+/// guaranteed FIRST and virtual tunnel interfaces (`feth*`, `utun*`, etc.) excluded.
 pub fn lan_addresses() -> Vec<String> {
-    let ranked = if_addrs::get_if_addrs()
+    let default_ip = default_route_ipv4();
+    let physical_ips: Vec<std::net::IpAddr> = if_addrs::get_if_addrs()
         .ok()
-        .map(|ifaces| rank_lan_addresses(ifaces.into_iter().map(|i| i.ip())))
+        .map(|ifaces| {
+            ifaces
+                .into_iter()
+                .filter(|iface| !iface.is_loopback() && !is_virtual_interface(&iface.name))
+                .map(|iface| iface.ip())
+                .collect()
+        })
         .unwrap_or_default();
+
+    let mut ranked = rank_lan_addresses(physical_ips);
+    if let Some(primary) = default_ip {
+        let primary_str = primary.to_string();
+        ranked.retain(|ip| ip != &primary_str);
+        ranked.insert(0, primary_str);
+    }
     if ranked.is_empty() {
         vec!["127.0.0.1".to_owned()]
     } else {
@@ -677,5 +713,16 @@ mod tests {
         let report = health_report();
         assert!(report.ok);
         assert_eq!(report.protocol_version, 1);
+    }
+
+    #[test]
+    fn virtual_interfaces_are_excluded_from_lan_selection() {
+        assert!(is_virtual_interface("feth2572"));
+        assert!(is_virtual_interface("utun4"));
+        assert!(is_virtual_interface("awdl0"));
+        assert!(is_virtual_interface("bridge100"));
+        assert!(is_virtual_interface("docker0"));
+        assert!(!is_virtual_interface("en0"));
+        assert!(!is_virtual_interface("wlan0"));
     }
 }

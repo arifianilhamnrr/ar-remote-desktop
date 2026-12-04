@@ -79,6 +79,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 | 7 | `Positioned` di dalam `RepaintBoundary` gagal di Flutter | `Positioned` harus direct child `Stack` | Pindahkan `RepaintBoundary` ke dalam `Positioned`. |
 | 8 | Viewfinder `SCAN PAIR QR` di iPhone dan ke-3 card `AR // HOST` di Mac tertutup kotak hitam solid | `BoxDecoration` transparan dengan `boxShadow` di Flutter mengisi area dalam kotak hitam; `Order::Background` di `egui` menimpa `CentralPanel` | Hapus `boxShadow` dari viewfinder transparan; ganti `brutal_card` ke `egui::Frame::shadow` + vector QR `paint_qr` + `ScrollArea` + tombol 1-klik izin Screen Recording. |
 | 9 | File tertimpa antar-sesi & belum ada version control | Repo belum pakai git | Inisialisasi local git (`main`, commit `28df855`) dengan `.gitignore` anti-artifact/rahasia. |
+| 10 | QR Pairing hang/gagal & Wi-Fi lokal tidak terdeteksi di iPhone | Pengurutan IP alfabetis memilih interface virtual `feth2572` (`10.87.117.36`) sebelum `en0` (`192.168.0.101`), dan iOS 14+ memblokir raw multicast UDP `mdns-sd` tanpa entitlement | Query default-route IPv4 OS + filter `feth*`/`utun*`, multi-IP pairing fallback (timeout 4s), dan tambah native iOS Bonjour (`NetServiceBrowser`) di `AppDelegate.swift`. |
 
 ---
 

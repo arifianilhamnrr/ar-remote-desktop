@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/ios_system_bridge.dart';
 import '../../core/rust_bridge.dart';
 import '../../src/bridge/generated/api.dart'
     show DeviceDto, HealthReportDto, TelemetryDto;
@@ -34,6 +35,7 @@ class DiscoveryScreen extends StatefulWidget {
 
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
   List<DeviceDto> _devices = const [];
+  final Map<String, String> _pairedTokens = <String, String>{};
   bool _discovering = false;
   bool _pairing = false;
   String? _bannerError;
@@ -53,7 +55,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _bannerError = null;
     });
     try {
-      final devices = await RustBridge.discoverHosts(timeoutMs: 2500);
+      // On iOS, native Bonjour (NetServiceBrowser via mDNSResponder) works
+      // without Apple's restricted raw multicast entitlement. On other OSes,
+      // Rust `mdns-sd` handles LAN discovery.
+      final iosDevices = await IosSystemBridge.discoverBonjourHosts(timeoutMs: 2500);
+      final devices = iosDevices ?? await RustBridge.discoverHosts(timeoutMs: 2500);
       if (!mounted) return;
       setState(() {
         _devices = devices;
@@ -94,7 +100,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         });
         return;
       }
-      setState(() => _pairing = false);
+      setState(() {
+        _pairing = false;
+        _pairedTokens['${qr.ips.first}:${qr.port}'] = token;
+      });
       _openStage(
         hostName: qr.hostId,
         hostIp: qr.ips.first,
@@ -319,6 +328,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       setState(() => _pairing = false);
       final token = res.sessionToken;
       if (res.accepted && token != null && token.isNotEmpty) {
+        _pairedTokens['$ip:$port'] = token;
         _openStage(
           hostName: hostName,
           hostIp: ip,
@@ -460,11 +470,22 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         color: BrutalColors.white,
                         onTap: () {
                           if (device.addresses.isEmpty) return;
-                          _openPinModal(
-                            hostName: device.name,
-                            ip: device.addresses.first,
-                            port: device.port,
-                          );
+                          final ip = device.addresses.first;
+                          final cachedToken = _pairedTokens['$ip:${device.port}'];
+                          if (cachedToken != null) {
+                            _openStage(
+                              hostName: device.name,
+                              hostIp: ip,
+                              hostPort: device.port,
+                              sessionToken: cachedToken,
+                            );
+                          } else {
+                            _openPinModal(
+                              hostName: device.name,
+                              ip: ip,
+                              port: device.port,
+                            );
+                          }
                         },
                         child: Row(
                           children: [
@@ -498,9 +519,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            const BrutalBadge(
-                              label: 'CONNECT →',
-                              color: BrutalColors.yellow,
+                            BrutalBadge(
+                              label: _pairedTokens.containsKey(
+                                      '${device.addresses.isEmpty ? "" : device.addresses.first}:${device.port}')
+                                  ? 'PAIRED ✓'
+                                  : 'CONNECT →',
+                              color: _pairedTokens.containsKey(
+                                      '${device.addresses.isEmpty ? "" : device.addresses.first}:${device.port}')
+                                  ? BrutalColors.mint
+                                  : BrutalColors.yellow,
                               small: true,
                             ),
                           ],

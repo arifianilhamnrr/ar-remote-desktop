@@ -1,12 +1,17 @@
 //! Client side of LAN pairing: talks to the host's `/pair` (PIN) or `/pair/qr`
-//! (1-tap scanned QR secret) endpoint using the IP carried in the QR payload.
+//! (1-tap scanned QR secret) endpoint with a fast per-IP timeout and automatic
+//! fallback across all IPs carried in the QR payload.
 
 use crate::signaling::QrPairRequest;
 use crate::TransportError;
 use ar_protocol::pairing::{PairingRequest, PairingResult, QrPayload};
 use ar_protocol::PROTOCOL_VERSION;
+use std::time::Duration;
 
-/// POST the 6-digit PIN and the client public key to the host.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// POST the 6-digit PIN and the client public key to the host, trying each IP
+/// in the QR payload in order until one responds.
 pub fn pair_with_host(
     qr: &QrPayload,
     pin: &str,
@@ -15,15 +20,23 @@ pub fn pair_with_host(
     if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
         return Err(TransportError::Signaling("PIN must be 6 digits".into()));
     }
-    let ip = qr
-        .ips
-        .first()
-        .ok_or_else(|| TransportError::Signaling("QR payload has no host address".into()))?;
-    pair_with_pin_at(ip, qr.port, pin, client_pubkey)
+    if qr.ips.is_empty() {
+        return Err(TransportError::Signaling(
+            "QR payload has no host address".into(),
+        ));
+    }
+    let mut last_err = TransportError::Signaling("no reachable host IP".into());
+    for ip in &qr.ips {
+        match pair_with_pin_at(ip, qr.port, pin, client_pubkey) {
+            Ok(result) => return Ok(result),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
 }
 
-/// Pair directly with an IP + port + 6-digit PIN (used for mDNS-discovered hosts
-/// or manual IP entry without scanning a QR code).
+/// Pair directly with an IP + port + 6-digit PIN (used for mDNS/Bonjour-discovered
+/// hosts or manual IP entry without scanning a QR code).
 pub fn pair_with_pin_at(
     ip: &str,
     port: u16,
@@ -44,32 +57,46 @@ pub fn pair_with_pin_at(
 }
 
 /// 1-step QR pairing: exchanges the one-time `token` embedded in the physical
-/// QR code for a signaling session token — no manual PIN entry required.
+/// QR code for a signaling session token — tries every IP in `qr.ips` with a
+/// 4-second timeout so a dead secondary interface never blocks pairing.
 pub fn pair_with_qr_payload(
     qr: &QrPayload,
     client_pubkey: &str,
 ) -> Result<PairingResult, TransportError> {
-    let ip = qr
-        .ips
-        .first()
-        .ok_or_else(|| TransportError::Signaling("QR payload has no host address".into()))?;
-    let url = format!("http://{ip}:{}/pair/qr", qr.port);
+    if qr.ips.is_empty() {
+        return Err(TransportError::Signaling(
+            "QR payload has no host address".into(),
+        ));
+    }
     let request = QrPairRequest {
         version: PROTOCOL_VERSION,
         qr_token: qr.token.clone(),
         client_pubkey: client_pubkey.to_owned(),
         nonce: uuid::Uuid::new_v4().simple().to_string(),
     };
-    post_pairing_json(&url, &request)
+    let mut last_err = TransportError::Signaling("no reachable host IP".into());
+    for ip in &qr.ips {
+        let url = format!("http://{ip}:{}/pair/qr", qr.port);
+        match post_pairing_json(&url, &request) {
+            Ok(result) => return Ok(result),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
 }
 
 fn post_pairing_json<T: serde::Serialize>(
     url: &str,
     body_json: &T,
 ) -> Result<PairingResult, TransportError> {
-    let mut response = ureq::post(url)
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(PAIR_TIMEOUT))
+        .build()
+        .new_agent();
+    let mut response = agent
+        .post(url)
         .send_json(body_json)
-        .map_err(|e| TransportError::Signaling(format!("pair request failed: {e}")))?;
+        .map_err(|e| TransportError::Signaling(format!("pair request to {url} failed: {e}")))?;
     let body = response
         .body_mut()
         .read_to_string()
