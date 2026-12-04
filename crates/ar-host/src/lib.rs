@@ -523,26 +523,75 @@ pub async fn run_with_bundle(
 
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
             let budget = SoftwareEncoderConfig::from_cpu_budget(cores);
-            let mut encoder = match SoftwareH264Encoder::new(
+
+            // Auto-select fastest verified encoder on macOS:
+            // 1. Hardware VideoToolbox (if 2-frame verification encodes in <= 25ms)
+            // 2. Native Apple VideoToolbox low-latency (SIMD/HW auto, <= 25ms)
+            // 3. Tuned OpenH264 Complexity::Low + max_slice_len(1150) fallback
+            let mut encoder: Box<dyn VideoEncoder> = {
+                let mut selected: Option<Box<dyn VideoEncoder>> = None;
+                if quality.prefer_hw_encoder {
+                    for require_hw in [true, false] {
+                        match ar_codec::VideoToolboxEncoder::new_verified(
+                            quality.width,
+                            quality.height,
+                            quality.fps,
+                            quality.video_bitrate_kbps,
+                            require_hw,
+                            Duration::from_millis(25),
+                        ) {
+                            Ok((vt, frame_ms)) => {
+                                println!(
+                                    "[media] selected VideoToolbox (require_hw={require_hw}) — verified frame={:.1}ms",
+                                    frame_ms.as_secs_f32() * 1000.0
+                                );
+                                selected = Some(Box::new(vt));
+                                break;
+                            }
+                            Err(err) => {
+                                println!("[media] VideoToolbox(hw={require_hw}) skipped: {err}");
+                            }
+                        }
+                    }
+                }
+                match selected {
+                    Some(enc) => enc,
+                    None => match SoftwareH264Encoder::new(
+                        quality.width,
+                        quality.height,
+                        quality.fps,
+                        quality.video_bitrate_kbps,
+                        budget,
+                    ) {
+                        Ok(sw) => {
+                            println!(
+                                "[media] selected OpenH264 SW-FAST ({} threads, Complexity::Low)",
+                                budget.max_threads
+                            );
+                            Box::new(sw)
+                        }
+                        Err(error) => {
+                            eprintln!("[media] encoder init failed: {error}");
+                            media_status.send_modify(|s| {
+                                s.last_event = format!("Encoder init failed: {error}");
+                            });
+                            VideoCapturer::stop(&mut capturer);
+                            return;
+                        }
+                    },
+                }
+            };
+            let active_mode = encoder.mode();
+            media_status.send_modify(|s| {
+                s.encoder_mode = active_mode;
+            });
+            println!(
+                "[media] capture ready: {}x{}@{} {}kbps {} (idle until iPhone connects)",
                 quality.width,
                 quality.height,
                 quality.fps,
                 quality.video_bitrate_kbps,
-                budget,
-            ) {
-                Ok(encoder) => encoder,
-                Err(error) => {
-                    eprintln!("[media] encoder init failed: {error}");
-                    media_status.send_modify(|s| {
-                        s.last_event = format!("Encoder init failed: {error}");
-                    });
-                    VideoCapturer::stop(&mut capturer);
-                    return;
-                }
-            };
-            println!(
-                "[media] capture ready: {}x{}@{} SW {} threads (idle until iPhone connects)",
-                quality.width, quality.height, quality.fps, budget.max_threads
+                active_mode.badge()
             );
 
             let rt = match tokio::runtime::Handle::try_current() {
@@ -553,12 +602,13 @@ pub async fn run_with_bundle(
                 }
             };
 
-            let frame_duration =
+            let nominal_frame =
                 Duration::from_micros(1_000_000 / u64::from(quality.fps.max(1)));
             let mut captured = 0u64;
             let mut encoded = 0u64;
             let mut total_encode_ms = 0f32;
             let mut window = Instant::now();
+            let mut last_video_sent = Instant::now();
             let mut was_connected = false;
             let mut last_write_err_log = Instant::now() - Duration::from_secs(10);
 
@@ -580,12 +630,12 @@ pub async fn run_with_bundle(
                             s.last_event = "iPhone disconnected — host idle".to_owned();
                         });
                     }
-                    // Save laptop CPU when no client is connected.
                     continue;
                 }
 
                 if !was_connected {
                     was_connected = true;
+                    last_video_sent = Instant::now();
                     encoder.request_keyframe();
                 }
                 if media_kf.swap(false, Ordering::AcqRel) {
@@ -596,9 +646,18 @@ pub async fn run_with_bundle(
                 match encoder.encode(frame) {
                     Ok(Some(packet)) => {
                         encoded += 1;
+                        // Use REAL wall-clock elapsed duration so RTP 90 kHz timestamps
+                        // track wall clock 1:1 and never balloon iOS WebRTC's jitter buffer!
+                        let now = Instant::now();
+                        let actual_dur = now
+                            .saturating_duration_since(last_video_sent)
+                            .clamp(Duration::from_millis(2), Duration::from_millis(500));
+                        last_video_sent = now;
+                        let send_dur = if encoded == 1 { nominal_frame } else { actual_dur };
+
                         if let Some(peer) = peer.as_ref() {
                             if let Err(err) =
-                                rt.block_on(peer.write_video(packet.data, frame_duration))
+                                rt.block_on(peer.write_video(packet.data, send_dur))
                             {
                                 if last_write_err_log.elapsed() >= Duration::from_secs(2) {
                                     eprintln!("[media] write_video error: {err}");
@@ -636,13 +695,15 @@ pub async fn run_with_bundle(
                         cpu_percent: est_cpu,
                         rtt_ms: 0,
                         dropped_frames: 0,
-                        encoder_mode: EncoderMode::SoftwareFast,
+                        encoder_mode: active_mode,
                     };
                     println!(
-                        "[media] video={cap_fps:.1}/{enc_fps:.1}fps enc={avg_enc_ms:.1}ms audio={audio_pps:.0}pkt/s"
+                        "[media] {} video={cap_fps:.1}/{enc_fps:.1}fps enc={avg_enc_ms:.1}ms audio={audio_pps:.0}pkt/s",
+                        active_mode.badge()
                     );
                     media_status.send_modify(|s| {
                         s.client_connected = true;
+                        s.encoder_mode = active_mode;
                         s.capture_fps = cap_fps;
                         s.encode_fps = enc_fps;
                         s.encode_time_ms = avg_enc_ms;

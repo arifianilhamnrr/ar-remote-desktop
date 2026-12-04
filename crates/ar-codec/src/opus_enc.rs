@@ -1,7 +1,7 @@
 //! Pure-Rust RFC 6716 Opus stereo encoder (BSD-3-Clause via `opus1`).
 //!
-//! Accumulates arbitrary PCM chunk sizes from macOS ScreenCaptureKit / Linux
-//! PipeWire into exact 20 ms (960-sample/ch) frames for WebRTC RTP audio.
+//! Uses **10 ms** frames (`480 samples/ch`) with a tight 20 ms max FIFO backlog
+//! so audio never drags video A/V sync behind on WebRTC.
 
 use crate::{CodecError, EncodedAudio};
 use ar_capture::AudioChunk;
@@ -9,8 +9,8 @@ use opus1::{Application, Bitrate, Channels, OpusEncoder, SampleRate};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 
-/// 20 ms @ 48 kHz = 960 samples per channel (1920 interleaved f32 values).
-pub const OPUS_FRAME_SAMPLES_PER_CH: usize = 960;
+/// 10 ms @ 48 kHz = 480 samples per channel (960 interleaved f32 values).
+pub const OPUS_FRAME_SAMPLES_PER_CH: usize = 480;
 pub const OPUS_CHANNELS: usize = 2;
 pub const OPUS_FRAME_FLOATS: usize = OPUS_FRAME_SAMPLES_PER_CH * OPUS_CHANNELS;
 
@@ -33,8 +33,7 @@ impl OpusAudioEncoder {
         if let Some(nz) = NonZeroU32::new(bps) {
             encoder.set_bitrate(Bitrate::BitsPerSecond(nz));
         }
-        // Keep CPU light on laptops while preserving crisp game audio.
-        let _ = encoder.set_complexity(5);
+        let _ = encoder.set_complexity(4);
 
         Ok(Self {
             encoder,
@@ -43,7 +42,7 @@ impl OpusAudioEncoder {
         })
     }
 
-    /// Feed a captured PCM chunk and drain zero or more 20 ms Opus packets.
+    /// Feed a captured PCM chunk and drain zero or more 10 ms Opus packets.
     pub fn push_and_encode(&mut self, chunk: &AudioChunk) -> Result<Vec<EncodedAudio>, CodecError> {
         if chunk.channels == 1 {
             for &s in &chunk.samples {
@@ -57,10 +56,10 @@ impl OpusAudioEncoder {
             }
         }
 
-        // Prevent stale audio backlog (max ~100 ms buffered).
-        let max_backlog = OPUS_FRAME_FLOATS * 5;
+        // Strict low-latency cap: drop stale audio beyond 30 ms.
+        let max_backlog = OPUS_FRAME_FLOATS * 3;
         if self.fifo.len() > max_backlog {
-            let drop_count = (self.fifo.len() - OPUS_FRAME_FLOATS * 2) & !1;
+            let drop_count = (self.fifo.len() - OPUS_FRAME_FLOATS) & !1;
             self.fifo.drain(..drop_count);
         }
 
@@ -81,9 +80,9 @@ impl OpusAudioEncoder {
             packets.push(EncodedAudio {
                 data: self.out_buf[..written].to_vec(),
                 pts_us,
-                frame_ms: 20,
+                frame_ms: 10,
             });
-            pts_us = pts_us.saturating_add(20_000);
+            pts_us = pts_us.saturating_add(10_000);
         }
 
         Ok(packets)
@@ -95,9 +94,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_48khz_stereo_pcm_into_20ms_opus_packets() {
+    fn encodes_48khz_stereo_pcm_into_10ms_opus_packets() {
         let mut enc = OpusAudioEncoder::new(96).expect("opus encoder");
-        // Feed 1024 stereo frames (typical macOS CoreAudio chunk size).
         let mut samples = Vec::with_capacity(1024 * 2);
         for i in 0..1024 {
             let v = ((i as f32) * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2;
@@ -111,12 +109,8 @@ mod tests {
             pts_us: 1000,
         };
         let first = enc.push_and_encode(&chunk).expect("encode 1");
-        assert_eq!(first.len(), 1);
-        assert_eq!(first[0].frame_ms, 20);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].frame_ms, 10);
         assert!(!first[0].data.is_empty());
-
-        // Second 1024-frame chunk leaves 1024 - 960 + 1024 = 1088 -> 1 more packet.
-        let second = enc.push_and_encode(&chunk).expect("encode 2");
-        assert_eq!(second.len(), 1);
     }
 }

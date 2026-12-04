@@ -73,8 +73,10 @@ struct CaptureChannels {
 impl CaptureChannels {
     fn new() -> Self {
         Self {
-            video: Mutex::new(BoundedQueue::new(2)),
-            audio: Mutex::new(BoundedQueue::new(16)),
+            // Capacity 1 video (strictly newest frame, zero capture backlog)
+            // and capacity 3 audio (~30-60 ms max) so A/V sync never drags video.
+            video: Mutex::new(BoundedQueue::new(1)),
+            audio: Mutex::new(BoundedQueue::new(3)),
             video_ready: Condvar::new(),
             audio_ready: Condvar::new(),
         }
@@ -402,7 +404,7 @@ impl ScreenCaptureKitCapturer {
             config.setSampleRate(48_000);
             config.setChannelCount(2);
             config.setShowsCursor(true);
-            config.setQueueDepth(3);
+            config.setQueueDepth(2);
         }
 
         let stream = unsafe {

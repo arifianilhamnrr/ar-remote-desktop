@@ -26,9 +26,10 @@ impl Default for SessionConfig {
             width: 1280,
             height: 720,
             fps: 30,
-            video_bitrate_kbps: 4_500,
+            // 2.5 Mbps keeps 720p crisp on iPhone while avoiding 2.4 GHz Wi-Fi stalls.
+            video_bitrate_kbps: 2_500,
             audio_bitrate_kbps: 96,
-            audio_frame_ms: 20,
+            audio_frame_ms: 10,
             prefer_hw_encoder: true,
             capture_window_id: None,
             monitor_index: 0,
@@ -37,10 +38,10 @@ impl Default for SessionConfig {
 }
 
 impl SessionConfig {
-    /// Fast software-fallback profile for the Hackintosh AMD APU build.
+    /// Ultra-low-latency profile for 2.4 GHz Wi-Fi or CPU-constrained hosts.
     pub fn software_budget() -> Self {
         Self {
-            video_bitrate_kbps: 3_500,
+            video_bitrate_kbps: 2_000,
             prefer_hw_encoder: false,
             ..Self::default()
         }

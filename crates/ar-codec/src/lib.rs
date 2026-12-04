@@ -15,7 +15,7 @@ pub use sw_h264::SoftwareH264Encoder;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox;
 #[cfg(target_os = "macos")]
-pub use videotoolbox::{probe_hardware_encoder, probe_with_timing};
+pub use videotoolbox::{probe_hardware_encoder, probe_with_timing, VideoToolboxEncoder};
 
 use ar_capture::{AudioChunk, VideoFrame};
 use ar_protocol::telemetry::EncoderMode;

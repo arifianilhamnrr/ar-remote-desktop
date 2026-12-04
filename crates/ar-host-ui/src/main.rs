@@ -52,6 +52,7 @@ struct HostApp {
     status_rx: Option<watch::Receiver<HostStatus>>,
     last_status: HostStatus,
     fps_60: bool,
+    bitrate_kbps: u32,
 }
 
 impl Default for HostApp {
@@ -64,6 +65,7 @@ impl Default for HostApp {
             status_rx: None,
             last_status: HostStatus::default(),
             fps_60: false,
+            bitrate_kbps: 2_500,
         }
     }
 }
@@ -72,6 +74,7 @@ impl HostApp {
     fn start_host(&mut self) {
         let mut config = HostConfig::default();
         config.quality.fps = if self.fps_60 { 60 } else { 30 };
+        config.quality.video_bitrate_kbps = self.bitrate_kbps;
         let bundle = default_pairing_bundle(&config);
         self.qr = QrMatrix::from_uri(&bundle.qr.to_uri());
         self.bundle = Some(bundle.clone());
@@ -307,6 +310,25 @@ impl eframe::App for HostApp {
                                 self.fps_60 = true;
                             }
                         });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("BITRATE:").strong().monospace());
+                            for (kbps, label) in [
+                                (1_500u32, "1.5M (2.4GHz)"),
+                                (2_500u32, "2.5M"),
+                                (4_000u32, "4.0M (5GHz/USB)"),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        self.bitrate_kbps == kbps,
+                                        egui::RichText::new(label).strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.bitrate_kbps = kbps;
+                                }
+                            }
+                        });
                         ui.add_space(8.0);
                         if brutal_button(ui, "▶ START HOST (H.264 + OPUS)", ACCENT_YELLOW).clicked()
                         {
@@ -328,7 +350,15 @@ impl eframe::App for HostApp {
                                 &format!("{}:{}", self.last_status.lan_ip, self.last_status.port),
                                 ACCENT_BLUE,
                             );
-                            brutal_badge(ui, self.last_status.encoder_mode.badge(), ACCENT_YELLOW);
+                            brutal_badge(
+                                ui,
+                                self.last_status.encoder_mode.badge(),
+                                if self.last_status.encoder_mode.is_hardware() {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_YELLOW
+                                },
+                            );
                             brutal_badge(
                                 ui,
                                 &format!("{:.0} FPS", self.last_status.encode_fps),

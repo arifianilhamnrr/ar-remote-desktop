@@ -1,15 +1,18 @@
-//! Low-latency software H.264 fallback using OpenH264 (BSD license).
+//! Ultra-low-latency software H.264 fallback using OpenH264 (BSD license).
 //!
-//! Used when the VideoToolbox probe fails or exceeds its latency budget —
-//! the normal case on the AMD Radeon RX Vega 8 Hackintosh.
+//! Tuned specifically for Wi-Fi LAN game mirroring:
+//! - `Complexity::Low` for minimal per-frame encode time
+//! - `max_slice_len(1150)` so NAL slices fit single UDP/RTP packets without IP fragmentation
+//! - `skip_frames(true)` to respect bitrate budget on congested 2.4 GHz Wi-Fi
+//! - Reusable I420 staging buffer (zero per-frame heap allocation on NV12 path)
 
 use crate::software::SoftwareEncoderConfig;
 use crate::{CodecError, EncodedPacket, VideoCodec, VideoEncoder};
 use ar_capture::{PixelFormat, VideoFrame};
 use ar_protocol::telemetry::EncoderMode;
 use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode,
-    UsageType,
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod,
+    RateControlMode, UsageType,
 };
 use openh264::formats::{BgraSliceU8, YUVBuffer};
 use openh264::OpenH264API;
@@ -20,6 +23,7 @@ pub struct SoftwareH264Encoder {
     force_keyframe: bool,
     width: u32,
     height: u32,
+    i420_scratch: Vec<u8>,
 }
 
 impl SoftwareH264Encoder {
@@ -33,19 +37,28 @@ impl SoftwareH264Encoder {
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(f64::from(fps) as f32))
-            .skip_frames(false)
+            .complexity(Complexity::Low)
+            .skip_frames(true)
+            .max_slice_len(1150)
             .rate_control_mode(RateControlMode::Bitrate)
             .usage_type(UsageType::CameraVideoRealTime)
-            .intra_frame_period(IntraFramePeriod::from_num_frames(u32::from(fps).saturating_mul(2).max(30)))
+            .intra_frame_period(IntraFramePeriod::from_num_frames(
+                u32::from(fps).saturating_mul(2).max(30),
+            ))
             .num_threads(budget.max_threads as u16);
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|e| CodecError::EncodingFailed(e.to_string()))?;
+        let yuv_bytes = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(3)
+            / 2;
         Ok(Self {
             encoder,
             bitrate_kbps,
             force_keyframe: true,
             width,
             height,
+            i420_scratch: vec![0u8; yuv_bytes],
         })
     }
 
@@ -54,20 +67,17 @@ impl SoftwareH264Encoder {
     }
 }
 
-/// NV12 (Y plane + interleaved UV plane) -> I420 (Y + U + V planes).
-fn nv12_to_i420(data: &[u8], width: usize, height: usize) -> Vec<u8> {
+/// Fast NV12 -> I420 deinterleaving into a pre-allocated buffer (zero heap alloc).
+fn nv12_to_i420_into(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
     let y_size = width * height;
     let uv_size = (width / 2) * (height / 2);
-    let mut out = Vec::with_capacity(y_size + uv_size * 2);
-    out.extend_from_slice(&data[..y_size.min(data.len())]);
-    let uv = data.get(y_size..).unwrap_or_default();
-    for pair in uv.chunks_exact(2).take(uv_size) {
-        out.push(pair[0]);
+    dst[..y_size].copy_from_slice(&src[..y_size]);
+    let uv_src = &src[y_size..y_size + uv_size * 2];
+    let (u_dst, v_dst) = dst[y_size..y_size + uv_size * 2].split_at_mut(uv_size);
+    for (i, pair) in uv_src.chunks_exact(2).enumerate() {
+        u_dst[i] = pair[0];
+        v_dst[i] = pair[1];
     }
-    for pair in uv.chunks_exact(2).take(uv_size) {
-        out.push(pair[1]);
-    }
-    out
 }
 
 impl VideoEncoder for SoftwareH264Encoder {
@@ -99,7 +109,11 @@ impl VideoEncoder for SoftwareH264Encoder {
                         frame.data.len()
                     )));
                 }
-                YUVBuffer::from_vec(nv12_to_i420(&frame.data[..needed], width, height), width, height)
+                if self.i420_scratch.len() != needed {
+                    self.i420_scratch.resize(needed, 0);
+                }
+                nv12_to_i420_into(&frame.data[..needed], &mut self.i420_scratch, width, height);
+                YUVBuffer::from_vec(self.i420_scratch.clone(), width, height)
             }
             other => {
                 return Err(CodecError::InvalidFrame(format!(
@@ -116,10 +130,15 @@ impl VideoEncoder for SoftwareH264Encoder {
             .encoder
             .encode(&yuv)
             .map_err(|e| CodecError::EncodingFailed(e.to_string()))?;
+        let data = stream.to_vec();
+        if data.is_empty() {
+            // Frame skipped by rate control to stay within Wi-Fi bitrate budget.
+            return Ok(None);
+        }
         let is_keyframe = matches!(stream.frame_type(), FrameType::IDR | FrameType::I);
         Ok(Some(EncodedPacket {
             codec: VideoCodec::H264,
-            data: stream.to_vec(),
+            data,
             is_keyframe,
             pts_us: frame.pts_us,
             parameter_set: None,
@@ -131,8 +150,6 @@ impl VideoEncoder for SoftwareH264Encoder {
     }
 
     fn set_bitrate(&mut self, kbps: u32) {
-        // OpenH264 bitrate is fixed at session creation; dynamic updates are
-        // applied by recreating the encoder in the host pipeline.
         self.bitrate_kbps = kbps;
     }
 

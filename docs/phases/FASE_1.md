@@ -59,8 +59,9 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ### B. Benchmark Performa Nyata
 | Metrik | Target | Hasil Terukur | Status |
 | :--- | :--- | :--- | :---: |
-| **OpenH264 720p IDR (`--release`, `sw_probe`)** | `< 45 ms` | **`34 ms`** (turun dari ~63 ms debug) | ✅ |
-| **Opus 48kHz Stereo 20ms (`opus1` unit test)** | `20 ms frame` | **PASS** (1024-sample CoreAudio chunk → 20ms Opus) | ✅ |
+| **Hardware VideoToolbox 720p NV12 (`--release`, `vt_probe`)** | `< 15 ms` | **`4.18 ms/frame` (~239 max FPS, `ENC: VT-HW`)** | ✅ |
+| **OpenH264-Low 720p NV12 Fallback (`--release`, `vt_probe`)** | `< 35 ms` | **`9.79 ms/frame` (~102 max FPS, `ENC: SW-FAST`)** | ✅ |
+| **Opus 48kHz Stereo 10ms (`opus1` unit test)** | `10 ms frame` | **PASS** (1024-sample CoreAudio chunk → 2×10ms Opus) | ✅ |
 | **WebRTC H.264 + Opus + DC E2E (`webrtc_e2e`)** | `< 3s handshake` | **`0.62 s`** (connected + A/V + DataChannel) | ✅ |
 | **Ukuran Binary Host Native** | Ringan (0 Electron) | **`9.4 MB` CLI / `12 MB` GUI `.app`** | ✅ |
 | **Uji Live In-Game (FPS, Latency, CPU, Suhu iPhone, TikTok ReplayKit)** | `720p30+, <55ms, Audio Jernih` | *Menunggu hasil tes fisik langsung dari user* | 🟡 |
@@ -80,6 +81,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 | 8 | Viewfinder `SCAN PAIR QR` di iPhone dan ke-3 card `AR // HOST` di Mac tertutup kotak hitam solid | `BoxDecoration` transparan dengan `boxShadow` di Flutter mengisi area dalam kotak hitam; `Order::Background` di `egui` menimpa `CentralPanel` | Hapus `boxShadow` dari viewfinder transparan; ganti `brutal_card` ke `egui::Frame::shadow` + vector QR `paint_qr` + `ScrollArea` + tombol 1-klik izin Screen Recording. |
 | 9 | File tertimpa antar-sesi & belum ada version control | Repo belum pakai git | Inisialisasi local git (`main`, commit `28df855`) dengan `.gitignore` anti-artifact/rahasia. |
 | 10 | QR Pairing hang/gagal & Wi-Fi lokal tidak terdeteksi di iPhone | Pengurutan IP alfabetis memilih interface virtual `feth2572` (`10.87.117.36`) sebelum `en0` (`192.168.0.101`), dan iOS 14+ memblokir raw multicast UDP `mdns-sd` tanpa entitlement | Query default-route IPv4 OS + filter `feth*`/`utun*`, multi-IP pairing fallback (timeout 4s), dan tambah native iOS Bonjour (`NetServiceBrowser`) di `AppDelegate.swift`. |
+| 11 | Stream jalan tapi delay tinggi di Wi-Fi 2.4 GHz | `Sample.duration` tetap 33.33ms bikin jitter buffer WebRTC melar, queue capture/audio terlalu dalam (5 frame video + 16 chunk audio), belum pakai VideoToolbox HW, dan bitrate 4.5 Mbps padat di 2.4 GHz | Implementasi penuh `VideoToolboxEncoder` (`4.18 ms/frame`, zero B-frame), `BoundedQueue(1)` video + `BoundedQueue(3)` audio + Opus 10 ms, wall-clock `Sample.duration`, RTCP NACK/PLI, dan pemilih bitrate `1.5M / 2.5M / 4.0M`. |
 
 ---
 
