@@ -161,10 +161,13 @@ class BrutalBadge extends StatelessWidget {
 }
 
 /// Bottom sheet with solid paper, thick top border and zero blur.
+/// Optional [maxHeightFraction] (e.g. `0.48`) keeps the top half of a compact
+/// screen visible in real time while adjusting live sliders.
 Future<T?> showBrutalSheet<T>({
   required BuildContext context,
   required Widget child,
   bool scrim = true,
+  double? maxHeightFraction,
 }) {
   return showModalBottomSheet<T>(
     context: context,
@@ -174,11 +177,20 @@ Future<T?> showBrutalSheet<T>({
     shape: const Border(
       top: BorderSide(color: BrutalColors.ink, width: BrutalTokens.heavy),
     ),
-    builder: (context) => SafeArea(child: SingleChildScrollView(child: child)),
+    builder: (sheetContext) {
+      final content = SafeArea(child: SingleChildScrollView(child: child));
+      if (maxHeightFraction == null) return content;
+      final maxHeight =
+          MediaQuery.of(sheetContext).size.height * maxHeightFraction;
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: content,
+      );
+    },
   );
 }
 
-/// Square-thumb slider for audio mixing and frame settings.
+/// Square-thumb slider for audio mixing, webcam sizing, and screen positioning.
 class BrutalSlider extends StatelessWidget {
   const BrutalSlider({
     super.key,
@@ -186,22 +198,43 @@ class BrutalSlider extends StatelessWidget {
     required this.onChanged,
     this.color = BrutalColors.yellow,
     this.label,
+    this.valueLabel,
   });
 
   final double value;
   final ValueChanged<double> onChanged;
   final Color color;
   final String? label;
+  final String? valueLabel;
 
   @override
   Widget build(BuildContext context) {
+    final clamped = value.clamp(0.0, 1.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (label != null)
+        if (label != null || valueLabel != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(label!.toUpperCase(), style: Theme.of(context).textTheme.titleMedium),
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (label != null)
+                  Flexible(
+                    child: Text(
+                      label!.toUpperCase(),
+                      style: Theme.of(context).textTheme.titleMedium,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (valueLabel != null)
+                  BrutalBadge(
+                    label: valueLabel!,
+                    color: BrutalColors.paperAlt,
+                    small: true,
+                  ),
+              ],
+            ),
           ),
         LayoutBuilder(
           builder: (context, constraints) {
@@ -223,15 +256,24 @@ class BrutalSlider extends StatelessWidget {
                   alignment: Alignment.centerLeft,
                   children: [
                     Container(
-                      height: 10,
+                      height: 12,
                       decoration: BoxDecoration(
                         color: BrutalColors.paperAlt,
                         border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
                         borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
                       ),
                     ),
+                    Container(
+                      height: 12,
+                      width: (clamped * max + thumb / 2).clamp(0.0, constraints.maxWidth),
+                      decoration: BoxDecoration(
+                        color: color,
+                        border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
+                        borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
+                      ),
+                    ),
                     Positioned(
-                      left: value * max,
+                      left: clamped * max,
                       child: Container(
                         width: thumb,
                         height: thumb,
@@ -254,6 +296,84 @@ class BrutalSlider extends StatelessWidget {
               ),
             );
           },
+        ),
+      ],
+    );
+  }
+}
+
+/// Real-time segmented Neobrutalism VU / microphone level meter (0-blur).
+class BrutalLevelMeter extends StatelessWidget {
+  const BrutalLevelMeter({
+    super.key,
+    required this.level,
+    required this.db,
+    required this.active,
+    this.segments = 18,
+  });
+
+  final double level;
+  final double db;
+  final bool active;
+  final int segments;
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = level.clamp(0.0, 1.0);
+    final litCount = active ? (clamped * segments).round() : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'MIC LEVEL REAL-TIME',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            BrutalBadge(
+              label: active ? '${db.toStringAsFixed(0)} DB' : 'INACTIVE',
+              color: !active
+                  ? BrutalColors.paperAlt
+                  : clamped > 0.82
+                      ? BrutalColors.magenta
+                      : clamped > 0.55
+                          ? BrutalColors.yellow
+                          : BrutalColors.mint,
+              small: true,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          height: 26,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: BrutalColors.ink,
+            border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
+            borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < segments; i++) ...[
+                Expanded(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: i < litCount
+                          ? (i >= (segments * 0.82).floor()
+                              ? BrutalColors.magenta
+                              : i >= (segments * 0.60).floor()
+                                  ? BrutalColors.yellow
+                                  : BrutalColors.mint)
+                          : const Color(0xFF26262C),
+                      borderRadius: const BorderRadius.all(Radius.circular(1)),
+                    ),
+                  ),
+                ),
+                if (i + 1 < segments) const SizedBox(width: 2),
+              ],
+            ],
+          ),
         ),
       ],
     );

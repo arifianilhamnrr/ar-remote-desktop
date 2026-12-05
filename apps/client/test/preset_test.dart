@@ -35,6 +35,10 @@ void main() {
       torchLevel: 0.6,
       gameVolume: 0.7,
       micGain: 0.9,
+      screenScale: 1.45,
+      screenOffsetX: -0.2,
+      screenOffsetY: -0.42,
+      screenCover: true,
     );
     await store.save(StudioPresetLibrary(
       presets: [...initial.presets, custom],
@@ -51,6 +55,11 @@ void main() {
     expect(loaded.torchLevel, closeTo(0.6, 0.001));
     expect(loaded.gameVolume, closeTo(0.7, 0.001));
     expect(loaded.micGain, closeTo(0.9, 0.001));
+    expect(loaded.screenScale, closeTo(1.45, 0.001));
+    expect(loaded.screenOffsetX, closeTo(-0.2, 0.001));
+    expect(loaded.screenOffsetY, closeTo(-0.42, 0.001));
+    expect(loaded.screenCover, isTrue);
     expect(reloaded.lastUsed?.name, 'MLBB');
+    expect(reloaded.lastUsed?.screenOffsetY, closeTo(-0.42, 0.001));
   });
 }

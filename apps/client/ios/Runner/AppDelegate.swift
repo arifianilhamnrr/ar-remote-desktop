@@ -7,6 +7,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var interruptionObserver: NSObjectProtocol?
   private var activeBonjourBrowser: BonjourHostScanner?
+  private let micMeter = MicLevelMonitor()
 
   override func application(
     _ application: UIApplication,
@@ -42,6 +43,16 @@ import UIKit
       case "setMicGain":
         let requested = (call.arguments as? Double) ?? 1.0
         result(self?.setMicrophoneGain(Float(requested)) ?? ["ok": false, "settable": false])
+      case "startMicMeter":
+        self?.configureReplayKitAudioSession()
+        self?.micMeter.start { ok in
+          result(ok)
+        }
+      case "getMicLevel":
+        result(self?.micMeter.snapshot() ?? ["level": 0.0, "db": -60.0, "active": false])
+      case "stopMicMeter":
+        self?.micMeter.stop()
+        result(true)
       case "setCameraTorch":
         let args = (call.arguments as? [String: Any]) ?? [:]
         let enabled = (args["enabled"] as? Bool) ?? false
@@ -172,9 +183,114 @@ import UIKit
   }
 }
 
+/// Lightweight in-memory microphone VU meter using AVAudioEngine input tap.
+/// Started ONLY while the Audio Mixer sheet is open and torn down immediately
+/// on close so it adds zero overhead during live TikTok ReplayKit broadcasts.
+private final class MicLevelMonitor {
+  private let lock = NSLock()
+  private var engine: AVAudioEngine?
+  private var running = false
+  private var level: Double = 0.0
+  private var db: Double = -60.0
+
+  func start(completion: @escaping (Bool) -> Void) {
+    let session = AVAudioSession.sharedInstance()
+    switch session.recordPermission {
+    case .granted:
+      completion(startEngine())
+    case .denied:
+      completion(false)
+    case .undetermined:
+      session.requestRecordPermission { [weak self] granted in
+        DispatchQueue.main.async {
+          completion(granted ? (self?.startEngine() ?? false) : false)
+        }
+      }
+    @unknown default:
+      completion(false)
+    }
+  }
+
+  private func startEngine() -> Bool {
+    stop()
+    let audioEngine = AVAudioEngine()
+    let input = audioEngine.inputNode
+    let format = input.outputFormat(forBus: 0)
+    guard format.channelCount > 0, format.sampleRate > 0 else {
+      return false
+    }
+
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+      guard
+        let self = self,
+        let channelData = buffer.floatChannelData?[0]
+      else { return }
+      let frameLength = Int(buffer.frameLength)
+      guard frameLength > 0 else { return }
+
+      var sumSquares: Float = 0.0
+      for i in 0..<frameLength {
+        let s = channelData[i]
+        sumSquares += s * s
+      }
+      let rms = sqrt(sumSquares / Float(frameLength))
+      let rawDb = Double(20.0 * log10(max(rms, 1e-5)))
+      let clampedDb = max(-60.0, min(0.0, rawDb))
+      // Map -54 dB .. -3 dB into a snappy visual 0.0 .. 1.0 VU meter range.
+      let normalized = max(0.0, min(1.0, (clampedDb + 54.0) / 51.0))
+
+      self.lock.lock()
+      // Light attack/release smoothing so the meter feels responsive without flicker.
+      self.level = normalized > self.level
+        ? (self.level * 0.25 + normalized * 0.75)
+        : (self.level * 0.65 + normalized * 0.35)
+      self.db = clampedDb
+      self.lock.unlock()
+    }
+
+    do {
+      audioEngine.prepare()
+      try audioEngine.start()
+      lock.lock()
+      engine = audioEngine
+      running = true
+      lock.unlock()
+      return true
+    } catch {
+      NSLog("[ARRemote] MicLevelMonitor start error: \(error.localizedDescription)")
+      input.removeTap(onBus: 0)
+      return false
+    }
+  }
+
+  func stop() {
+    lock.lock()
+    let activeEngine = engine
+    engine = nil
+    running = false
+    level = 0.0
+    db = -60.0
+    lock.unlock()
+
+    if let activeEngine = activeEngine {
+      activeEngine.inputNode.removeTap(onBus: 0)
+      activeEngine.stop()
+    }
+  }
+
+  func snapshot() -> [String: Any] {
+    lock.lock()
+    let result: [String: Any] = [
+      "level": level,
+      "db": db,
+      "active": running,
+    ]
+    lock.unlock()
+    return result
+  }
+}
+
 /// Native iOS Bonjour (`mDNSResponder`) browser for `_ar-remote._tcp.`
-/// Works on iOS 14+ with `NSBonjourServices` without requiring Apple's
-/// restricted multicast entitlement.
 private final class BonjourHostScanner: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
   private let browser = NetServiceBrowser()
   private var resolving: [NetService] = []

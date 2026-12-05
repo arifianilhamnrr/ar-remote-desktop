@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -41,6 +43,12 @@ class StageScreen extends StatefulWidget {
 }
 
 class _StageScreenState extends State<StageScreen> {
+  static const double _baseCamSize = 132.0;
+  static const double _minCamScale = 0.50;
+  static const double _maxCamScale = 2.50;
+  static const double _minScreenScale = 0.40;
+  static const double _maxScreenScale = 2.50;
+
   bool _cleanMode = false;
   bool _remoteMode = false;
   /// Default OFF so connecting to the laptop never turns on the iPhone camera automatically.
@@ -51,6 +59,12 @@ class _StageScreenState extends State<StageScreen> {
   double _gameVolume = 0.85;
   double _micGain = 0.85;
   bool _micGainSettable = false;
+
+  /// Screen Mirror viewport transform (saved inside Studio Presets).
+  double _screenScale = 1.0;
+  double _screenOffsetX = 0.0;
+  double _screenOffsetY = 0.0;
+  bool _screenCover = false;
 
   FacecamShape _shape = FacecamShape.circle;
   double _borderWidth = 4;
@@ -107,6 +121,23 @@ class _StageScreenState extends State<StageScreen> {
     }
   }
 
+  Size _camFrameSize([double? scaleOverride]) {
+    final scale = scaleOverride ?? _camScale;
+    final w = _baseCamSize * scale;
+    final ratio = _shape == FacecamShape.verticalCard ? 0.75 : 1.0;
+    return Size(w, w / ratio);
+  }
+
+  Offset _clampCamOffset(Offset offset, Size viewport, [double? scaleOverride]) {
+    final frame = _camFrameSize(scaleOverride);
+    final maxX = (viewport.width - frame.width).clamp(0.0, double.infinity);
+    final maxY = (viewport.height - frame.height).clamp(0.0, double.infinity);
+    return Offset(
+      offset.dx.clamp(0.0, maxX),
+      offset.dy.clamp(0.0, maxY),
+    );
+  }
+
   StudioPreset _captureCurrentPreset({required String id, required String name}) {
     return StudioPreset(
       id: id,
@@ -126,6 +157,10 @@ class _StageScreenState extends State<StageScreen> {
       gameVolume: _gameVolume,
       gameMuted: _muted,
       micGain: _micGain,
+      screenScale: _screenScale,
+      screenOffsetX: _screenOffsetX,
+      screenOffsetY: _screenOffsetY,
+      screenCover: _screenCover,
     );
   }
 
@@ -141,6 +176,10 @@ class _StageScreenState extends State<StageScreen> {
     _gameVolume = preset.gameVolume;
     _muted = preset.gameMuted;
     _micGain = preset.micGain;
+    _screenScale = preset.screenScale;
+    _screenOffsetX = preset.screenOffsetX;
+    _screenOffsetY = preset.screenOffsetY;
+    _screenCover = preset.screenCover;
     _facecam.configurePreferences(
       frontCamera: preset.frontCamera,
       mirrored: preset.mirrored,
@@ -215,6 +254,7 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   void dispose() {
+    IosSystemBridge.stopMicMeter();
     IosSystemBridge.setWakelock(false);
     _client?.dispose();
     _facecam.dispose();
@@ -293,6 +333,7 @@ class _StageScreenState extends State<StageScreen> {
     showBrutalSheet<void>(
       context: context,
       scrim: false,
+      maxHeightFraction: 0.56,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
           void refresh() {
@@ -397,7 +438,7 @@ class _StageScreenState extends State<StageScreen> {
                                   style: Theme.of(context).textTheme.titleMedium),
                               const SizedBox(height: 4),
                               Text(
-                                '${preset.shape.label} • ${preset.frontCamera ? "FRONT" : "BACK"} • VOL ${(preset.gameVolume * 100).round()}%',
+                                '${preset.shape.label} • SCR ${(preset.screenScale * 100).round()}% • ${preset.frontCamera ? "FRONT" : "BACK"} • VOL ${(preset.gameVolume * 100).round()}%',
                                 style: BrutalTokens.mono.copyWith(fontSize: 10.5),
                               ),
                             ],
@@ -469,10 +510,11 @@ class _StageScreenState extends State<StageScreen> {
     );
   }
 
-  void _openCamStudio() {
+  void _openScreenStudio() {
     showBrutalSheet<void>(
       context: context,
       scrim: false,
+      maxHeightFraction: 0.48,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
           void update(VoidCallback fn) {
@@ -480,6 +522,169 @@ class _StageScreenState extends State<StageScreen> {
             setSheetState(() {});
             _persistLibrary();
           }
+
+          final scaleNorm = ((_screenScale - _minScreenScale) /
+                  (_maxScreenScale - _minScreenScale))
+              .clamp(0.0, 1.0);
+          final xNorm = ((_screenOffsetX + 1.0) / 2.0).clamp(0.0, 1.0);
+          final yNorm = ((_screenOffsetY + 1.0) / 2.0).clamp(0.0, 1.0);
+
+          String signedPct(double v) {
+            final pct = (v * 100).round();
+            return pct > 0 ? '+$pct%' : '$pct%';
+          }
+
+          return Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('SCREEN MIRROR',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    BrutalBadge(
+                      label:
+                          '${(_screenScale * 100).round()}% • ${_screenCover ? "FILL" : "FIT"}',
+                      color: BrutalColors.blue,
+                      small: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    BrutalButton(
+                      label: 'CENTER FIT',
+                      small: true,
+                      variant: (!_screenCover &&
+                              _screenScale == 1.0 &&
+                              _screenOffsetX == 0.0 &&
+                              _screenOffsetY == 0.0)
+                          ? BrutalVariant.primary
+                          : BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _screenScale = 1.0;
+                        _screenOffsetX = 0.0;
+                        _screenOffsetY = 0.0;
+                        _screenCover = false;
+                      }),
+                    ),
+                    BrutalButton(
+                      label: 'TOP HALF 9:16',
+                      small: true,
+                      variant: BrutalVariant.blue,
+                      onPressed: () => update(() {
+                        _screenScale = 1.0;
+                        _screenOffsetX = 0.0;
+                        _screenOffsetY = -0.42;
+                        _screenCover = false;
+                      }),
+                    ),
+                    BrutalButton(
+                      label: 'ZOOM 1.5×',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _screenScale = 1.5;
+                        _screenOffsetX = 0.0;
+                        _screenOffsetY = -0.15;
+                        _screenCover = false;
+                      }),
+                    ),
+                    BrutalButton(
+                      label: 'RESET',
+                      small: true,
+                      variant: BrutalVariant.danger,
+                      onPressed: () => update(() {
+                        _screenScale = 1.0;
+                        _screenOffsetX = 0.0;
+                        _screenOffsetY = 0.0;
+                        _screenCover = false;
+                      }),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                BrutalToggle(
+                  value: _screenCover,
+                  offLabel: 'FIT (UTUH)',
+                  onLabel: 'FILL (PENUH)',
+                  onChanged: (value) => update(() => _screenCover = value),
+                ),
+                const SizedBox(height: 16),
+                BrutalSlider(
+                  label: 'SCREEN SIZE / ZOOM',
+                  valueLabel: '${(_screenScale * 100).round()}%',
+                  value: scaleNorm,
+                  color: BrutalColors.blue,
+                  onChanged: (v) => update(() {
+                    _screenScale = _minScreenScale +
+                        v * (_maxScreenScale - _minScreenScale);
+                  }),
+                ),
+                const SizedBox(height: 14),
+                BrutalSlider(
+                  label: 'POSISI X (KIRI ↔ KANAN)',
+                  valueLabel: signedPct(_screenOffsetX),
+                  value: xNorm,
+                  color: BrutalColors.yellow,
+                  onChanged: (v) => update(() {
+                    _screenOffsetX = (v * 2.0) - 1.0;
+                  }),
+                ),
+                const SizedBox(height: 14),
+                BrutalSlider(
+                  label: 'POSISI Y (ATAS ↔ BAWAH)',
+                  valueLabel: signedPct(_screenOffsetY),
+                  value: yNorm,
+                  color: BrutalColors.mint,
+                  onChanged: (v) => update(() {
+                    _screenOffsetY = (v * 2.0) - 1.0;
+                  }),
+                ),
+                const SizedBox(height: 18),
+                BrutalButton(
+                  label: 'DONE',
+                  variant: BrutalVariant.mint,
+                  expanded: true,
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openCamStudio() {
+    showBrutalSheet<void>(
+      context: context,
+      scrim: false,
+      maxHeightFraction: 0.50,
+      child: StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          void update(VoidCallback fn) {
+            setState(fn);
+            setSheetState(() {});
+            _persistLibrary();
+          }
+
+          final mq = MediaQuery.of(context);
+          final viewport = mq.size;
+          final frame = _camFrameSize();
+          final maxX = (viewport.width - frame.width).clamp(1.0, double.infinity);
+          final maxY = (viewport.height - frame.height).clamp(1.0, double.infinity);
+          final camScaleNorm =
+              ((_camScale - _minCamScale) / (_maxCamScale - _minCamScale))
+                  .clamp(0.0, 1.0);
+          final camXNorm = (_camOffset.dx / maxX).clamp(0.0, 1.0);
+          final camYNorm = (_camOffset.dy / maxY).clamp(0.0, 1.0);
+          final topSafe = mq.padding.top + 56.0;
 
           return Padding(
             padding: const EdgeInsets.all(20),
@@ -549,6 +754,7 @@ class _StageScreenState extends State<StageScreen> {
                   const SizedBox(height: 14),
                   BrutalSlider(
                     label: 'FLASH BRIGHTNESS',
+                    valueLabel: '${(_facecam.torchLevel * 100).round()}%',
                     value: _facecam.torchLevel,
                     color: BrutalColors.yellow,
                     onChanged: (value) async {
@@ -566,6 +772,94 @@ class _StageScreenState extends State<StageScreen> {
                   ),
                 ],
                 const SizedBox(height: 18),
+                Text('UKURAN & POSISI WEBCAM',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 10),
+                BrutalSlider(
+                  label: 'WEBCAM SIZE',
+                  valueLabel: '${(_camScale * 100).round()}%',
+                  value: camScaleNorm,
+                  color: BrutalColors.yellow,
+                  onChanged: (value) {
+                    final nextScale =
+                        _minCamScale + value * (_maxCamScale - _minCamScale);
+                    update(() {
+                      _camScale = nextScale;
+                      _camOffset =
+                          _clampCamOffset(_camOffset, viewport, nextScale);
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                BrutalSlider(
+                  label: 'POSISI X (KIRI ↔ KANAN)',
+                  valueLabel: '${(camXNorm * 100).round()}%',
+                  value: camXNorm,
+                  color: BrutalColors.blue,
+                  onChanged: (value) => update(() {
+                    _camOffset = _clampCamOffset(
+                      Offset(value * maxX, _camOffset.dy),
+                      viewport,
+                    );
+                  }),
+                ),
+                const SizedBox(height: 12),
+                BrutalSlider(
+                  label: 'POSISI Y (ATAS ↔ BAWAH)',
+                  valueLabel: '${(camYNorm * 100).round()}%',
+                  value: camYNorm,
+                  color: BrutalColors.mint,
+                  onChanged: (value) => update(() {
+                    _camOffset = _clampCamOffset(
+                      Offset(_camOffset.dx, value * maxY),
+                      viewport,
+                    );
+                  }),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    BrutalButton(
+                      label: '↖ KIRI ATAS',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _camOffset =
+                            _clampCamOffset(Offset(14, topSafe), viewport);
+                      }),
+                    ),
+                    BrutalButton(
+                      label: '↗ KANAN ATAS',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _camOffset = _clampCamOffset(
+                            Offset(maxX - 14, topSafe), viewport);
+                      }),
+                    ),
+                    BrutalButton(
+                      label: '↙ KIRI BAWAH',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _camOffset = _clampCamOffset(
+                            Offset(14, maxY - 24), viewport);
+                      }),
+                    ),
+                    BrutalButton(
+                      label: '↘ KANAN BAWAH',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => update(() {
+                        _camOffset = _clampCamOffset(
+                            Offset(maxX - 14, maxY - 24), viewport);
+                      }),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
                 Text('SHAPE', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 Wrap(
@@ -579,7 +873,10 @@ class _StageScreenState extends State<StageScreen> {
                         variant: shape == _shape
                             ? BrutalVariant.primary
                             : BrutalVariant.ghost,
-                        onPressed: () => update(() => _shape = shape),
+                        onPressed: () => update(() {
+                          _shape = shape;
+                          _camOffset = _clampCamOffset(_camOffset, viewport);
+                        }),
                       ),
                   ],
                 ),
@@ -676,12 +973,40 @@ class _StageScreenState extends State<StageScreen> {
   }
 
   void _openAudio() {
-    // Refresh live hardware mic gain support every time mixer opens.
-    IosSystemBridge.getMicGainStatus().then((status) {
+    var sheetOpen = true;
+    var micSample = const MicLevelSample(level: 0.0, db: -60.0, active: false);
+    Timer? meterTimer;
+    void Function(VoidCallback)? sheetSetState;
+
+    // Start live AVAudioEngine VU meter and refresh hardware mic gain support.
+    IosSystemBridge.startMicMeter().then((started) async {
+      final status = await IosSystemBridge.getMicGainStatus();
+      if (!sheetOpen) {
+        await IosSystemBridge.stopMicMeter();
+        return;
+      }
       if (mounted) {
         setState(() {
           _micGainSettable = status.settable;
           if (status.settable) _micGain = status.gain;
+        });
+      }
+      sheetSetState?.call(() {
+        if (!started) {
+          micSample =
+              const MicLevelSample(level: 0.0, db: -60.0, active: false);
+        }
+      });
+      if (started) {
+        meterTimer?.cancel();
+        meterTimer =
+            Timer.periodic(const Duration(milliseconds: 60), (_) async {
+          if (!sheetOpen) return;
+          final sample = await IosSystemBridge.getMicLevel();
+          if (!sheetOpen) return;
+          sheetSetState?.call(() {
+            micSample = sample;
+          });
         });
       }
     });
@@ -690,6 +1015,7 @@ class _StageScreenState extends State<StageScreen> {
       context: context,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
+          sheetSetState = setSheetState;
           void update(VoidCallback fn) {
             setState(fn);
             setSheetState(() {});
@@ -705,6 +1031,8 @@ class _StageScreenState extends State<StageScreen> {
                 const SizedBox(height: 18),
                 BrutalSlider(
                   label: 'LAPTOP GAME AUDIO',
+                  valueLabel:
+                      _muted ? 'MUTED' : '${(_gameVolume * 100).round()}%',
                   value: _gameVolume,
                   color: BrutalColors.mint,
                   onChanged: (value) {
@@ -723,25 +1051,35 @@ class _StageScreenState extends State<StageScreen> {
                   },
                 ),
                 const SizedBox(height: 20),
+                BrutalLevelMeter(
+                  level: micSample.level,
+                  db: micSample.db,
+                  active: micSample.active,
+                ),
+                const SizedBox(height: 12),
                 BrutalSlider(
                   label: _micGainSettable
                       ? 'IPHONE MIC GAIN (HW)'
                       : 'IPHONE MIC GAIN (SYSTEM/TIKTOK)',
+                  valueLabel: '${(_micGain * 100).round()}%',
                   value: _micGain,
                   color: _micGainSettable ? BrutalColors.yellow : BrutalColors.orange,
-                  onChanged: (value) async {
-                    final status = await IosSystemBridge.setMicGain(value);
-                    update(() {
-                      _micGainSettable = status.settable;
-                      _micGain = status.settable ? status.gain : value;
+                  onChanged: (value) {
+                    update(() => _micGain = value);
+                    IosSystemBridge.setMicGain(value).then((status) {
+                      if (!sheetOpen || !mounted) return;
+                      setState(() {
+                        _micGainSettable = status.settable;
+                      });
+                      sheetSetState?.call(() {});
                     });
                   },
                 ),
                 const SizedBox(height: 8),
                 Text(
                   _micGainSettable
-                      ? 'Gain mic iPhone diatur langsung lewat hardware AVAudioSession.'
-                      : 'Mode iOS/ReplayKit saat ini mengunci gain mic di sisi sistem/TikTok. Atur slider LAPTOP GAME AUDIO untuk menyeimbangkan suara game vs suara kamu.',
+                      ? 'Coba ngomong sambil geser slider — bar meter di atas langsung naik-turun real-time.'
+                      : 'Bar meter menampilkan input mic iPhone real-time. Mode iOS/ReplayKit saat ini mengunci gain HW di sisi sistem — atur LAPTOP GAME AUDIO untuk menyeimbangkan suara game vs suara kamu.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 12),
                 ),
                 const SizedBox(height: 16),
@@ -783,7 +1121,13 @@ class _StageScreenState extends State<StageScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      sheetOpen = false;
+      sheetSetState = null;
+      meterTimer?.cancel();
+      meterTimer = null;
+      IosSystemBridge.stopMicMeter();
+    });
   }
 
   void _openQuality() {
@@ -866,62 +1210,109 @@ class _StageScreenState extends State<StageScreen> {
             _activePointers = (_activePointers - 1).clamp(0, 10),
         child: Stack(
           children: [
-            // Layer 1: Laptop Video Stream (isolated RepaintBoundary for 0-jank facecam drag)
+            // Layer 1: Laptop Video Stream (isolated RepaintBoundary + adjustable zoom/position)
             Positioned.fill(
               child: RepaintBoundary(
-                child: GestureDetector(
-                  onTap: _remoteMode
-                      ? () => _hint('REMOTE CLICK: FASE 2')
-                      : null,
-                  child: hasLiveVideo
-                      ? RTCVideoView(
-                          _client!.renderer,
-                          objectFit:
-                              RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                        )
-                      : Center(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.symmetric(horizontal: 28),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _hasHost ? Icons.cast_connected : Icons.videocam,
-                                  size: 64,
-                                  color: BrutalColors.yellow.withValues(alpha: 0.7),
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  _hasHost ? _statusText : 'FACECAM STUDIO PREVIEW',
-                                  style: BrutalTokens.display.copyWith(
-                                    color: BrutalColors.white,
-                                    fontSize: 20,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final tx = _screenOffsetX * constraints.maxWidth * 0.5;
+                    final ty = _screenOffsetY * constraints.maxHeight * 0.5;
+
+                    final Widget screenContent = hasLiveVideo
+                        ? RTCVideoView(
+                            _client!.renderer,
+                            objectFit: _screenCover
+                                ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                                : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                          )
+                        : Center(
+                            child: AspectRatio(
+                              aspectRatio: 16 / 9,
+                              child: Container(
+                                margin:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF17171C),
+                                  border: Border.all(
+                                    color: BrutalColors.yellow
+                                        .withValues(alpha: 0.7),
+                                    width: 2,
                                   ),
-                                  textAlign: TextAlign.center,
                                 ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _connectionError ??
-                                      (_hasHost
-                                          ? 'Menunggu stream H.264 + Opus dari ${widget.hostName ?? widget.hostIp}...'
-                                          : 'Tekan CAM ON untuk menyalakan kamera, atur bentuk & simpan ke PRESETS.'),
-                                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                        color: BrutalColors.white.withValues(alpha: 0.7),
-                                      ),
-                                  textAlign: TextAlign.center,
-                                ),
-                                if (_connectionError != null && _hasHost) ...[
-                                  const SizedBox(height: 16),
-                                  BrutalButton(
-                                    label: 'RETRY CONNECT',
-                                    small: true,
-                                    onPressed: _connect,
+                                child: Center(
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          _hasHost
+                                              ? Icons.cast_connected
+                                              : Icons.videocam,
+                                          size: 44,
+                                          color: BrutalColors.yellow
+                                              .withValues(alpha: 0.8),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          _hasHost
+                                              ? _statusText
+                                              : 'FACECAM STUDIO PREVIEW',
+                                          style: BrutalTokens.display.copyWith(
+                                            color: BrutalColors.white,
+                                            fontSize: 17,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          _connectionError ??
+                                              (_hasHost
+                                                  ? 'Menunggu stream H.264 + Opus dari ${widget.hostName ?? widget.hostIp}...'
+                                                  : 'Atur SCREEN, CAM STUDIO, AUDIO & simpan ke PRESETS.'),
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.copyWith(
+                                                color: BrutalColors.white
+                                                    .withValues(alpha: 0.75),
+                                                fontSize: 12,
+                                              ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                        if (_connectionError != null &&
+                                            _hasHost) ...[
+                                          const SizedBox(height: 12),
+                                          BrutalButton(
+                                            label: 'RETRY CONNECT',
+                                            small: true,
+                                            onPressed: _connect,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
                                   ),
-                                ],
-                              ],
+                                ),
+                              ),
                             ),
+                          );
+
+                    return ClipRect(
+                      child: GestureDetector(
+                        onTap: _remoteMode
+                            ? () => _hint('REMOTE CLICK: FASE 2')
+                            : null,
+                        child: Transform.translate(
+                          offset: Offset(tx, ty),
+                          child: Transform.scale(
+                            scale: _screenScale,
+                            alignment: Alignment.center,
+                            child: screenContent,
                           ),
                         ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -936,14 +1327,20 @@ class _StageScreenState extends State<StageScreen> {
                     behavior: HitTestBehavior.opaque,
                     onScaleStart: (_) => _scaleAtGestureStart = _camScale,
                     onScaleUpdate: (details) => setState(() {
-                      _camOffset += details.focalPointDelta;
-                      _camScale =
-                          (_scaleAtGestureStart * details.scale).clamp(0.55, 2.6);
+                      final viewport = MediaQuery.of(context).size;
+                      final nextScale = (_scaleAtGestureStart * details.scale)
+                          .clamp(_minCamScale, _maxCamScale);
+                      _camScale = nextScale;
+                      _camOffset = _clampCamOffset(
+                        _camOffset + details.focalPointDelta,
+                        viewport,
+                        nextScale,
+                      );
                     }),
                     onScaleEnd: (_) => _persistLibrary(),
                     child: FacecamFrame(
                       shape: _shape,
-                      size: 132 * _camScale,
+                      size: _baseCamSize * _camScale,
                       borderWidth: _borderWidth,
                       borderColor: _borderColor,
                       shadowColor: _shadowColor,
@@ -1086,6 +1483,13 @@ class _StageScreenState extends State<StageScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    BrutalButton(
+                      label: 'SCREEN',
+                      icon: Icons.aspect_ratio,
+                      small: true,
+                      variant: BrutalVariant.blue,
+                      onPressed: _openScreenStudio,
+                    ),
                     BrutalButton(
                       label: _camOn ? 'CAM OFF' : 'CAM ON',
                       icon: _camOn ? Icons.videocam_off : Icons.videocam,

@@ -6,7 +6,7 @@ import '../../core/ios_system_bridge.dart';
 import '../../theme/brutal_tokens.dart';
 import 'facecam_shapes.dart';
 
-/// Saved Facecam & Audio studio configuration (`F-22`).
+/// Saved Facecam, Screen Mirror viewport & Audio studio configuration (`F-22`).
 class StudioPreset {
   const StudioPreset({
     required this.id,
@@ -26,6 +26,10 @@ class StudioPreset {
     this.gameVolume = 0.85,
     this.gameMuted = false,
     this.micGain = 0.85,
+    this.screenScale = 1.0,
+    this.screenOffsetX = 0.0,
+    this.screenOffsetY = 0.0,
+    this.screenCover = false,
   });
 
   final String id;
@@ -45,6 +49,14 @@ class StudioPreset {
   final double gameVolume;
   final bool gameMuted;
   final double micGain;
+  /// Screen mirror zoom (`0.40 .. 2.50`).
+  final double screenScale;
+  /// Normalized screen horizontal shift (`-1.0 .. 1.0`).
+  final double screenOffsetX;
+  /// Normalized screen vertical shift (`-1.0 .. 1.0`).
+  final double screenOffsetY;
+  /// `false` = FIT (contain), `true` = FILL (cover).
+  final bool screenCover;
 
   Offset get offset => Offset(offsetX, offsetY);
   Color get borderColor => Color(borderColorValue);
@@ -70,6 +82,10 @@ class StudioPreset {
     double? gameVolume,
     bool? gameMuted,
     double? micGain,
+    double? screenScale,
+    double? screenOffsetX,
+    double? screenOffsetY,
+    bool? screenCover,
   }) {
     return StudioPreset(
       id: id ?? this.id,
@@ -90,6 +106,10 @@ class StudioPreset {
       gameVolume: gameVolume ?? this.gameVolume,
       gameMuted: gameMuted ?? this.gameMuted,
       micGain: micGain ?? this.micGain,
+      screenScale: screenScale ?? this.screenScale,
+      screenOffsetX: screenOffsetX ?? this.screenOffsetX,
+      screenOffsetY: screenOffsetY ?? this.screenOffsetY,
+      screenCover: screenCover ?? this.screenCover,
     );
   }
 
@@ -111,6 +131,10 @@ class StudioPreset {
         'gameVolume': gameVolume,
         'gameMuted': gameMuted,
         'micGain': micGain,
+        'screenScale': screenScale,
+        'screenOffsetX': screenOffsetX,
+        'screenOffsetY': screenOffsetY,
+        'screenCover': screenCover,
       };
 
   static StudioPreset fromJson(Map<String, dynamic> json) {
@@ -125,7 +149,7 @@ class StudioPreset {
       shape: shape,
       offsetX: (json['offsetX'] as num?)?.toDouble() ?? 20.0,
       offsetY: (json['offsetY'] as num?)?.toDouble() ?? 110.0,
-      scale: ((json['scale'] as num?)?.toDouble() ?? 1.0).clamp(0.55, 2.6),
+      scale: ((json['scale'] as num?)?.toDouble() ?? 1.0).clamp(0.50, 2.50),
       borderWidth: (json['borderWidth'] as num?)?.toDouble() ?? 4.0,
       borderColorValue:
           (json['borderColorValue'] as num?)?.toInt() ?? BrutalColors.ink.toARGB32(),
@@ -138,6 +162,10 @@ class StudioPreset {
       gameVolume: ((json['gameVolume'] as num?)?.toDouble() ?? 0.85).clamp(0.0, 1.0),
       gameMuted: (json['gameMuted'] as bool?) ?? false,
       micGain: ((json['micGain'] as num?)?.toDouble() ?? 0.85).clamp(0.0, 1.0),
+      screenScale: ((json['screenScale'] as num?)?.toDouble() ?? 1.0).clamp(0.40, 2.50),
+      screenOffsetX: ((json['screenOffsetX'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
+      screenOffsetY: ((json['screenOffsetY'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
+      screenCover: (json['screenCover'] as bool?) ?? false,
     );
   }
 }
@@ -152,8 +180,7 @@ class StudioPresetLibrary {
   final StudioPreset? lastUsed;
 }
 
-/// JSON file persistence for Studio Presets (zero external dependencies; works
-/// across iOS, Android, macOS, Linux, Windows).
+/// JSON file persistence for Studio Presets (works on iOS, Android, macOS, Linux, Windows).
 class StudioPresetStore {
   StudioPresetStore({this.overrideDir});
 
@@ -161,28 +188,36 @@ class StudioPresetStore {
 
   static List<StudioPreset> starterPresets() => <StudioPreset>[
         StudioPreset(
-          id: 'starter-tiktok-circle',
-          name: 'TIKTOK CIRCLE',
+          id: 'starter-tiktok-portrait',
+          name: 'TIKTOK TOP + CIRCLE',
           shape: FacecamShape.circle,
           offsetX: 20,
-          offsetY: 110,
-          scale: 1.0,
+          offsetY: 290,
+          scale: 0.95,
           borderWidth: 4,
           borderColorValue: BrutalColors.ink.toARGB32(),
           shadowColorValue: BrutalColors.yellow.toARGB32(),
           showLiveTag: true,
+          screenScale: 1.0,
+          screenOffsetX: 0.0,
+          screenOffsetY: -0.35,
+          screenCover: false,
         ),
         StudioPreset(
           id: 'starter-brutal-card',
-          name: 'BRUTAL CARD',
+          name: 'FULLSCREEN + CARD',
           shape: FacecamShape.verticalCard,
-          offsetX: 20,
-          offsetY: 110,
-          scale: 1.05,
+          offsetX: 16,
+          offsetY: 88,
+          scale: 0.9,
           borderWidth: 5,
           borderColorValue: BrutalColors.white.toARGB32(),
           shadowColorValue: BrutalColors.magenta.toARGB32(),
           showLiveTag: true,
+          screenScale: 1.0,
+          screenOffsetX: 0.0,
+          screenOffsetY: 0.0,
+          screenCover: false,
         ),
       ];
 

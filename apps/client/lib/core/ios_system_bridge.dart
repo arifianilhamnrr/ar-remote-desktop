@@ -12,6 +12,18 @@ class MicGainStatus {
   final double gain;
 }
 
+class MicLevelSample {
+  const MicLevelSample({
+    required this.level,
+    required this.db,
+    required this.active,
+  });
+
+  final double level;
+  final double db;
+  final bool active;
+}
+
 /// Native iOS system integration for TikTok Live ReplayKit audio mixing (F-24),
 /// hardware mic gain, rear LED camera torch/flash, screen wakelock, app support
 /// storage path, and native iOS Bonjour (`NetServiceBrowser`) discovery (F-09).
@@ -83,6 +95,39 @@ class IosSystemBridge {
       }
     } catch (_) {}
     return MicGainStatus(settable: false, gain: clamped);
+  }
+
+  static Future<bool> startMicMeter() async {
+    try {
+      if (Platform.isIOS) {
+        return (await _channel.invokeMethod<bool>('startMicMeter')) ?? false;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<MicLevelSample> getMicLevel() async {
+    try {
+      if (Platform.isIOS) {
+        final raw = await _channel.invokeMapMethod<String, dynamic>('getMicLevel');
+        if (raw != null) {
+          return MicLevelSample(
+            level: ((raw['level'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+            db: (raw['db'] as num?)?.toDouble() ?? -60.0,
+            active: (raw['active'] as bool?) ?? false,
+          );
+        }
+      }
+    } catch (_) {}
+    return const MicLevelSample(level: 0.0, db: -60.0, active: false);
+  }
+
+  static Future<void> stopMicMeter() async {
+    try {
+      if (Platform.isIOS) {
+        await _channel.invokeMethod<bool>('stopMicMeter');
+      }
+    } catch (_) {}
   }
 
   /// Control the physical rear LED torch on iOS with brightness `level` (0.05..1.0).

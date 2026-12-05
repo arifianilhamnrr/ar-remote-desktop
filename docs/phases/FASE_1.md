@@ -26,9 +26,9 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 - [x] `F-01` — **macOS Screen & Audio Capture (`ScreenCaptureKit`)**: Fix FourCC NV12 (`from_be_bytes`), batas `minimumFrameInterval`, strip GPU row-stride padding (NV12 & non-planar BGRA), kursor aktif, dan konversi audio `CMBlockBuffer` non-interleaved stereo → interleaved Float32 48kHz PCM.
 - [x] `F-02` — **Encoder H.264 & Opus Audio**: OpenH264 (BSD) dengan periodic IDR (tiap 2 detik) + `force_keyframe` instan saat client connect + validasi buffer; pure-Rust RFC 6716 **Opus stereo encoder (`opus1`, BSD-3-Clause, 20ms @ 48kHz)**; build `--release` menurunkan encode IDR 720p dari ~63 ms ke **34 ms**.
 - [x] `F-09` & `F-10` — **mDNS Auto-Discovery & 1-Step QR + 6-Digit PIN Pairing**: Ranking IPv4 LAN privat di mDNS & Host, endpoint `POST /pair/qr` (1-step tanpa ketik PIN setelah scan QR) dan `POST /pair` (PIN 6 digit via mDNS/Manual IP).
-- [x] `F-15`, `F-16`, `F-17`, `F-18`, `F-22` — **Facecam Overlay Studio v1, Flash & Saved Presets**: Kamera default **OFF** saat konek, `FacecamController` (`720p @ 30fps`, `audio: false`), 6 bentuk Neobrutalism, drag & pinch-resize, switch Front/Back, Mirror Flip, kontrol **Flash/Torch LED belakang (+ brightness slider)**, tag `● LIVE`, dan **Studio Presets persisten (`StudioPresetStore`)** (simpan/muat/update/hapus preset bernama + auto-ingat sesi terakhir).
+- [x] `F-15`, `F-16`, `F-17`, `F-18`, `F-20`, `F-22` — **Facecam Overlay Studio v1, Screen Mirror Viewport, Flash & Saved Presets**: Kamera default **OFF** saat konek, `FacecamController` (`720p @ 30fps`, `audio: false`), 6 bentuk Neobrutalism, drag/pinch **+ slider `WEBCAM SIZE` & `POSISI X/Y` + 4 tombol snap sudut di `CAM STUDIO`**, menu **`SCREEN`** (zoom `40%–250%`, posisi X/Y, `FIT`/`FILL`, tombol cepat `TOP HALF 9:16`), switch Front/Back, Mirror Flip, kontrol **Flash/Torch LED belakang (+ brightness slider)**, tag `● LIVE`, dan **Studio Presets persisten (`StudioPresetStore`)** (termasuk posisi & ukuran Screen Mirror + Webcam).
 - [x] `F-19` & `F-27` — **Clean Feed Mode & Default `STREAM LOCK`**: Menyembunyikan 100% HUD, telemetry, dan Safe-Area Guide (exit lewat 3-finger tap atau long-press sudut kanan atas).
-- [x] `F-24` & `F-25` — **ReplayKit-Safe 48kHz Audio Session & Audio Mixer (Game + Mic Gain)**: Native Swift `AVAudioSession` (`48 kHz`, `10 ms` IO buffer, `.playAndRecord`, `.default`, `.mixWithOthers`, `.defaultToSpeaker`, `.allowBluetoothA2DP`, auto-recovery interruption) + `Helper.setAppleAudioConfiguration`, slider volume & mute Game Audio, serta slider **iPhone Mic Gain (`setInputGain`)** dengan deteksi jujur `isInputGainSettable`.
+- [x] `F-24` & `F-25` — **ReplayKit-Safe 48kHz Audio Session, Audio Mixer & Real-Time Mic VU Meter**: Native Swift `AVAudioSession` (`48 kHz`, `10 ms` IO buffer, `.playAndRecord`, `.default`, `.mixWithOthers`, `.defaultToSpeaker`, `.allowBluetoothA2DP`, auto-recovery interruption) + `Helper.setAppleAudioConfiguration`, slider volume & mute Game Audio, slider **iPhone Mic Gain (`setInputGain`)** dengan deteksi jujur `isInputGainSettable`, serta **Real-Time Mic Level / VU Meter (`MicLevelMonitor` via `AVAudioEngine` + `BrutalLevelMeter` 18-segmen + dB)** yang otomatis berhenti saat Audio Mixer ditutup.
 - [x] `F-31`, `F-32`, `F-33` — **Telemetry Real-Time, Host GUI Neobrutalism & Keamanan LAN**: Badge FPS/RTT/Mbps/CPU/Encoder live dari Host, `ar-host-ui` bergaya Neobrutalism dengan QR/PIN tersinkronisasi + tombol `■ STOP / KILL SWITCH` + peringatan izin Screen Recording, serta autentikasi wajib token di WS `/signal` (tolak `401`).
 
 ---
@@ -42,8 +42,8 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 | `crates/ar-transport/src/webrtc_transport.rs`, `signaling.rs`, `mdns.rs`, `pairing_client.rs` | Host-Offerer WebRTC (H.264 + Opus + 3 DataChannels, negotiated payload types via `get_parameters()`, LAN UDP bind, trickle ICE, `wait_connected`), auth `/signal?token=...` (401), `POST /pair/qr`, IPv4 LAN ranking. |
 | `crates/ar-host/src/lib.rs`, `crates/ar-host-ui/src/main.rs`, `scripts/build-host-app.sh` | `run_with_bundle` berbagi QR/PIN yang sama + shutdown Kill-Switch + dedicated Opus audio task + idle CPU saver + Neobrutalism GUI + build `--release`. |
 | `crates/ar-client-ffi/src/api.rs` + generated FRB | Tambah FFI `pair_with_qr` & `pair_with_pin`. |
-| `apps/client/ios/Runner/AppDelegate.swift`, `Info.plist` | Native `AVAudioSession` ReplayKit + interruption recovery + Wakelock channel + `NSMicrophoneUsageDescription` + `NSAllowsLocalNetworking`. |
-| `apps/client/lib/core/webrtc_client.dart`, `ios_system_bridge.dart`, `features/facecam/*`, `features/stage/*`, `features/discovery/*` | WebRTC Answerer + live telemetry/RTT + `FacecamController` kamera `720p30` nyata + `RepaintBoundary` layers + 1-step QR Discovery Neobrutalism. |
+| `apps/client/ios/Runner/AppDelegate.swift`, `Info.plist` | Native `AVAudioSession` ReplayKit (`48 kHz`) + interruption recovery + `MicLevelMonitor` (`AVAudioEngine` real-time VU meter) + `setMicGain` + `setCameraTorch` + Bonjour discovery (`NetServiceBrowser`) + Wakelock channel. |
+| `apps/client/lib/core/webrtc_client.dart`, `ios_system_bridge.dart`, `theme/brutal_widgets.dart`, `features/facecam/*`, `features/stage/*`, `features/discovery/*` | WebRTC Answerer + live telemetry/RTT + `FacecamController` kamera `720p30` nyata + `BrutalLevelMeter` + half-height `SCREEN` & `CAM STUDIO` slider controls + persistent `StudioPresetStore` + 1-step QR Discovery Neobrutalism. |
 
 ---
 
@@ -52,9 +52,9 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ### A. Hasil Test Otomatis & Build
 - `cargo test --workspace`: **PASS — 48 test, 0 warning** (`ar-protocol` 9, `ar-capture` 3, `ar-codec` 10 incl. real Opus & H.264, `ar-input` 2, `ar-transport` 11 + `pairing_e2e` 2 incl. 401 auth & QR pair + `webrtc_e2e` 1 incl. H.264+Opus+DataChannel, `ar-host` 6, `ar_client_ffi` 4).
 - `flutter analyze`: **PASS — No issues found**.
-- `flutter test`: **PASS — 5/5 test lolos**.
+- `flutter test`: **PASS — 6/6 test lolos**.
 - Build release Host macOS (`./scripts/build-host-app.sh`): **BERHASIL** → `AR Remote Desktop Host.app` (**12 MB** native Rust, disalin ke `~/Applications`) dan `target/release/ar-host` (**9.4 MB**).
-- Build & Deploy iOS (`flutter build ios --profile` + `xcrun devicectl device install app`): **BERHASIL** → `Runner.app` (**53.5 MB**) ter-install di iPhone SE (`com.arremote.arClient`).
+- Build & Deploy iOS (`flutter build ios --profile` + `xcrun devicectl device install app`): **BERHASIL** → `Runner.app` (**53.7 MB**) ter-install di iPhone SE (`com.arremote.arClient`).
 
 ### B. Benchmark Performa Nyata
 | Metrik | Target | Hasil Terukur | Status |
