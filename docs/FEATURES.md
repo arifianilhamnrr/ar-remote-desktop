@@ -45,11 +45,11 @@ Dokumen ini merinci **seluruh fitur** yang direncanakan untuk **AR Remote Deskto
 | `F-15` | **Live Facecam Overlay (Multi-Shape)** | Menampilkan kamera HP langsung di atas stream layar laptop dengan pilihan bentuk: **Circle**, **Brutal Square**, **Squircle/Rounded**, **Vertical Card (9:16)**, dan **Hexagon/Chamfered**. | iOS, Android | `P0` | Fase 1 |
 | `F-16` | **Free Drag, Pinch-Resize & Snap** | Menggeser posisi kamera dengan 1 jari, mengubah ukuran dengan pinch 2 jari, dilengkapi *magnetic snap* ke tepi/sudut layar. | iOS, Android | `P0` | Fase 1 |
 | `F-17` | **Neobrutalism Frame Customizer** | Kustomisasi frame facecam: ketebalan border (`0px` frameless, `3px`, `5px`), warna border, warna & arah *hard offset shadow*, serta label sudut opsional (misal `LIVE`, `CAM 01`, `@username`). | iOS, Android | `P0` | Fase 1 |
-| `F-18` | **Kontrol Kamera Cepat** | Ganti kamera Depan/Belakang, Mirror Flip horizontal, zoom ringan, dan toggle ON/OFF facecam instan saat live (misal saat mau ke toilet/AFK). | iOS, Android | `P0` | Fase 1 |
+| `F-18` | **Kontrol Kamera Cepat & Flash LED** | Default **CAM OFF** saat baru konek, ganti kamera Depan/Belakang, Mirror Flip horizontal, kontrol **Flash/Torch LED belakang (+ slider kecerahan)**, dan toggle ON/OFF facecam instan saat live. | iOS, Android | `P0` | Fase 1 |
 | `F-19` | **Clean Feed Mode** | Menyembunyikan 100% tombol kontrol, toolbar, dan badge telemetry dengan 1 tap (atau gesture rahasia seperti *3-finger tap*) agar hasil broadcast TikTok bersih total. | Semua Client | `P0` | Fase 1 |
 | `F-20` | **TikTok Layout Presets (Landscape & 9:16 Split)** | Pilihan layout kanvas cepat: (1) *Landscape Full + Floating Facecam*, (2) *Portrait 9:16 Split-Screen* (atas game bisa pan/zoom, bawah facecam), (3) *Portrait Full-Height Crop + Floating Facecam*. | iOS, Android | `P1` | Fase 3 |
 | `F-21` | **TikTok Live Safe-Area Guide** | Garis bantu transparan saat mode edit yang menandai area HUD TikTok (profil atas, kolom chat/gift bawah, tombol kanan) agar wajah & HUD game tidak tertutup. Otomatis hilang saat Clean Feed Mode. | iOS, Android | `P1` | Fase 3 |
-| `F-22` | **Saved Studio Presets (Per-Game)** | Simpan & muat konfigurasi lengkap (layout, bentuk kamera, posisi, ukuran, warna border) per game (misal "Preset FPS", "Preset Santai"). | iOS, Android | `P2` | Fase 3 |
+| `F-22` | **Saved Studio Presets (Per-Game)** | Simpan, perbarui, hapus, dan muat konfigurasi lengkap (bentuk kamera, posisi, ukuran, warna border/shadow, lensa, kecerahan flash, Safe-Area, volume game & mic gain) secara persisten per game + auto-ingat setting terakhir. | iOS, Android | `P1` | Fase 1 |
 | `F-23` | **Direct RTMP Broadcast** | Opsi broadcast langsung hasil composite (layar game + facecam + audio mix) ke server RTMP jika pengguna punya Stream Key. | iOS, Android | `P3` | Fase 5 |
 
 ---
@@ -59,7 +59,7 @@ Dokumen ini merinci **seluruh fitur** yang direncanakan untuk **AR Remote Deskto
 | ID | Nama Fitur | Deskripsi Detail | Platform | Prioritas | Fase |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `F-24` | **ReplayKit-Safe Audio Session (iOS)** | Konfigurasi `AVAudioSession` (`.playAndRecord` + `.mixWithOthers` + `.defaultToSpeaker` + `.allowBluetoothA2DP`) agar suara game & mic iPhone keduanya tertangkap bersih saat TikTok Screen Broadcast aktif. | iOS | `P0` | Fase 1 |
-| `F-25` | **Quick Audio Mixer** | Slider terpisah untuk volume **Audio Game (dari laptop)**, tombol mute cepat audio game, dan indikator monitor audio. | Semua Client | `P0` | Fase 1–2 |
+| `F-25` | **Quick Audio Mixer (Game + iPhone Mic Gain)** | Slider terpisah untuk volume **Audio Game (dari laptop)**, tombol mute cepat, serta slider **iPhone Mic Gain (`AVAudioSession.setInputGain`)** lengkap dengan indikator jujur status hardware/sistem. | Semua Client | `P0` | Fase 1 |
 | `F-26` | **Audio Interruption Auto-Recovery** | Pemulihan audio otomatis jika terjadi notifikasi panggilan, perpindahan headset Bluetooth/TWS, atau start/stop ReplayKit. | iOS, Android | `P1` | Fase 2 |
 
 ---

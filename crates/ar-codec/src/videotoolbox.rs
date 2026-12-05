@@ -13,7 +13,7 @@ use ar_protocol::telemetry::EncoderMode;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_core_foundation::{
-    kCFBooleanFalse, kCFBooleanTrue, CFBoolean, CFDictionary, CFNumber, CFString,
+    kCFBooleanFalse, kCFBooleanTrue, CFArray, CFBoolean, CFDictionary, CFNumber, CFString,
 };
 use objc2_core_media::{kCMVideoCodecType_H264, CMFormatDescription, CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -24,9 +24,10 @@ use objc2_core_video::{
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
-    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
-    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Baseline_AutoLevel,
+    kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
+    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
+    kVTProfileLevel_H264_Baseline_AutoLevel,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
     VTEncodeInfoFlags, VTSession, VTSessionSetProperty,
 };
@@ -214,6 +215,17 @@ impl VideoToolboxEncoder {
                 vt_sess,
                 kVTCompressionPropertyKey_AverageBitRate,
                 Some(bitrate_num.as_ref()),
+            );
+            // Soft peak rate cap (1.4x average bitrate per 1s) prevents sudden
+            // scene-explosion spikes from starving audio RTP packets on 2.4 GHz Wi-Fi.
+            let max_bytes_per_sec = ((bitrate_kbps as f64) * 1000.0 / 8.0 * 1.4).round() as i32;
+            let limit_bytes = CFNumber::new_i32(max_bytes_per_sec.max(64_000));
+            let limit_secs = CFNumber::new_f64(1.0);
+            let limits = CFArray::<CFNumber>::from_retained_objects(&[limit_bytes, limit_secs]);
+            let _ = VTSessionSetProperty(
+                vt_sess,
+                kVTCompressionPropertyKey_DataRateLimits,
+                Some(limits.as_ref()),
             );
             let prep = session.prepare_to_encode_frames();
             if prep != 0 {

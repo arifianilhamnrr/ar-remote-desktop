@@ -33,6 +33,28 @@ import UIKit
           UIApplication.shared.isIdleTimerDisabled = enabled
         }
         result(true)
+      case "getMicGainStatus":
+        let session = AVAudioSession.sharedInstance()
+        result([
+          "settable": session.isInputGainSettable,
+          "gain": Double(session.inputGain),
+        ])
+      case "setMicGain":
+        let requested = (call.arguments as? Double) ?? 1.0
+        result(self?.setMicrophoneGain(Float(requested)) ?? ["ok": false, "settable": false])
+      case "setCameraTorch":
+        let args = (call.arguments as? [String: Any]) ?? [:]
+        let enabled = (args["enabled"] as? Bool) ?? false
+        let level = Float((args["level"] as? Double) ?? 0.85)
+        result(self?.setRearTorch(enabled: enabled, level: level) ?? ["ok": false, "hasTorch": false])
+      case "getSupportDir":
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        if let url = dir {
+          try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+          result(url.path)
+        } else {
+          result(nil)
+        }
       case "discoverBonjourHosts":
         let timeoutMs = (call.arguments as? Int) ?? 2500
         DispatchQueue.main.async {
@@ -51,9 +73,8 @@ import UIKit
   }
 
   /// Configure iOS AVAudioSession per docs/ARCHITECTURE.md & docs/GUIDELINES.md (F-24):
-  /// `.playAndRecord` + `.default` mode (NOT `.voiceChat` earpiece) + `.mixWithOthers`
-  /// so game audio from the laptop AND iPhone microphone both capture cleanly during
-  /// TikTok Live ReplayKit Screen Broadcast.
+  /// `.playAndRecord` + `.default` mode (NOT `.voiceChat` earpiece) + `.mixWithOthers`,
+  /// matched to 48 kHz and 10 ms IO buffer to minimize resampling & audio jitter.
   @discardableResult
   private func configureReplayKitAudioSession() -> Bool {
     let session = AVAudioSession.sharedInstance()
@@ -68,12 +89,67 @@ import UIKit
           .allowBluetoothA2DP,
         ]
       )
+      try? session.setPreferredSampleRate(48_000)
+      try? session.setPreferredIOBufferDuration(0.010)
       try session.setActive(true)
       installInterruptionRecovery()
       return true
     } catch {
       NSLog("[ARRemote] AVAudioSession config error: \(error.localizedDescription)")
       return false
+    }
+  }
+
+  /// Set iOS hardware microphone input gain when supported by the active audio route.
+  private func setMicrophoneGain(_ gain: Float) -> [String: Any] {
+    let session = AVAudioSession.sharedInstance()
+    let clamped = max(0.0, min(1.0, gain))
+    guard session.isInputGainSettable else {
+      return [
+        "ok": false,
+        "settable": false,
+        "gain": Double(session.inputGain),
+      ]
+    }
+    do {
+      try session.setInputGain(clamped)
+      return [
+        "ok": true,
+        "settable": true,
+        "gain": Double(session.inputGain),
+      ]
+    } catch {
+      NSLog("[ARRemote] setInputGain error: \(error.localizedDescription)")
+      return [
+        "ok": false,
+        "settable": false,
+        "gain": Double(session.inputGain),
+      ]
+    }
+  }
+
+  /// Control the physical rear LED torch (flash) safely with adjustable brightness.
+  private func setRearTorch(enabled: Bool, level: Float) -> [String: Any] {
+    guard
+      let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+      device.hasTorch,
+      device.isTorchAvailable
+    else {
+      return ["ok": false, "hasTorch": false]
+    }
+    do {
+      try device.lockForConfiguration()
+      if enabled {
+        let clamped = max(0.05, min(1.0, level))
+        try device.setTorchModeOn(level: clamped)
+      } else {
+        device.torchMode = .off
+      }
+      device.unlockForConfiguration()
+      return ["ok": true, "hasTorch": true, "enabled": enabled]
+    } catch {
+      NSLog("[ARRemote] setTorch error: \(error.localizedDescription)")
+      return ["ok": false, "hasTorch": true, "error": error.localizedDescription]
     }
   }
 

@@ -5,7 +5,7 @@
 > 1. File ini **WAJIB diperbarui setiap kali** ada task/sub-task yang selesai, berubah status, atau menemui blocker.
 > 2. Setiap kali satu fase selesai **100%**, **WAJIB** membuat laporan lengkap di `docs/phases/FASE_<N>.md` (mengacu ke [TEMPLATE_FASE.md](./phases/TEMPLATE_FASE.md)) dan menautkannya pada tabel di bawah ini sebelum mulai mengerjakan fase berikutnya.
 
-**Terakhir Diperbarui:** `2026-12-04`  
+**Terakhir Diperbarui:** `2026-12-05`  
 **Fase Aktif Saat Ini:** `Fase 1 — MVP Mirroring & Facecam Studio (macOS Hackintosh → iOS), BUILD & DEPLOY SELESAI (Menunggu Uji Live oleh User)`  
 **Lingkungan Build Aktif:** `macOS 26.7.1 (x86_64 Hackintosh)` • `AMD Radeon RX Vega 8` • Target Client: `iOS (iPhone SE, com.arremote.arClient)`
 
@@ -61,7 +61,7 @@
 ### Fase 3 — TikTok Live Pro Studio & USB Low-Latency
 - [ ] TikTok Layout Presets: Landscape Full, Portrait `9:16` Split-Screen (pan/zoom game), Portrait Full-Crop (`F-20`).
 - [ ] TikTok Live Safe-Area Guide saat mode edit (`F-21`). *(Sudah ada versi dasar di Stage, penyempurnaan bersama preset 9:16 di Fase 3.)*
-- [ ] Saved Studio Presets per game (`F-22`).
+- [x] Saved Studio Presets per game (`F-22`). *(Sudah selesai di Fase 1: `StudioPresetStore` persisten JSON + UI `PRESETS` buat/muat/update/hapus + auto-simpan sesi terakhir.)*
 - [ ] USB Low-Latency auto-detect (`usbmuxd` / USB Tethering) (`F-13`).
 - [ ] Host Companion Mini-UI Neobrutalism + multi-monitor/window selector (`F-07`, `F-32`). *(Versi dasar sudah aktif di `ar-host-ui`, tambah pilih monitor/window di Fase 3.)*
 - [ ] **WAJIB:** Tulis laporan `docs/phases/FASE_3.md` dan update status tabel di atas.
@@ -90,3 +90,4 @@
 | `2026-12-04` | Fase 1 | Fix pairing hang & Wi-Fi discovery kosong di iPhone: (1) filter interface virtual (`feth*`, `utun*`, `awdl*`, dll.) & prioritaskan IP default-route OS (`en0: 192.168.0.101`) agar `feth2572 (10.87.117.36)` tidak lagi terpilih di QR/mDNS/WebRTC; (2) multi-IP pairing fallback dengan timeout 4 detik di `pairing_client.rs`; (3) tambah **native iOS Bonjour discovery (`NetServiceBrowser` via `mDNSResponder`)** di `AppDelegate.swift` + `IosSystemBridge` + cache token paired untuk 1-tap reconnect di `DiscoveryScreen`. 49 Rust test PASS, 5 Flutter test PASS, rebuild `--release` Host `.app` & deploy ulang iOS (`53.6 MB`) ke iPhone SE. | Agent |
 | `2026-12-04` | Fase 1 | **Optimasi Ultra-Low Latency:** (1) implementasi penuh `VideoToolboxEncoder` (`RealTime=true`, `AllowFrameReordering=false` zero B-frame, H.264 Baseline Annex-B SPS/PPS+IDR) — terukur nyata **`4.18 ms/frame` (~239 max FPS)** `ENC: VT-HW` di Hackintosh AMD RX Vega 8!; (2) tuning `OpenH264` fallback (`Complexity::Low`, `max_slice_len(1150)`, `skip_frames(true)`) turun ke **`9.79 ms/frame` (~102 max FPS)**; (3) perbaiki `Sample.duration` memakai wall-clock elapsed nyata (atasi jitter buffer WebRTC melar 1–2s); (4) pangkas antrean capture video ke `BoundedQueue(1)` & audio ke `BoundedQueue(3)` + **Opus 10 ms** + RTCP `nack`/`pli`/`fir`; (5) tambah pemilih bitrate `1.5M (2.4GHz) / 2.5M / 4.0M (5GHz/USB)` di `ar-host-ui`. Rebuild `--release` Host `.app`. | Agent |
 | `2026-12-04` | Fase 1 | **Fix Audio Jitter:** Kembalikan Opus ke frame standar WebRTC **20 ms (`960 sample/ch`, `Application::Audio`, `128 kbps`, `packet_loss_perc=5`)** agar cocok 1:1 dengan chunk CoreAudio `1024 sample (~21.3 ms)` tanpa burst; naikkan `max_backlog` FIFO ke `120 ms` (memperbaiki bug drop audio tiap ~100 ms pada FIFO 30 ms) + `BoundedQueue(8)` audio + clear FIFO saat connect/mute + pacing 8 ms saat rollover 2 paket. Rebuild `--release` Host `.app`. | Agent |
+| `2026-12-05` | Fase 1 | **Studio Presets, Flash, Mic Gain, Default CAM OFF & Smoothness Polish:** (1) Host pakai `RwLock` peer slot (0 contention video↔audio), metronome pacing audio 20 ms, constrained VBR Opus, dan `DataRateLimits` 1.4x di VideoToolbox; (2) iOS `AppDelegate.swift` tambah native Rear LED Torch (`setCameraTorch` + brightness), `AVAudioSession.setInputGain` (`setMicGain`/`getMicGainStatus`), tuning `48 kHz` + `10 ms` IO buffer, dan `getSupportDir`; (3) Kamera default **OFF** saat konek; (4) tambah sistem **Studio Presets** persisten (`studio_preset.dart` + `preset_test.dart`, starter presets + simpan/load/update/hapus + auto-ingat sesi terakhir); (5) pasang tombol `FLASH`, `PRESETS`, dan slider `IPHONE MIC GAIN` di `StageScreen`. 49 Rust test + 6 Flutter test PASS, `flutter analyze` bersih, rebuild `--release` Host `.app` & deploy iOS (`53.6 MB`) ke iPhone SE. | Agent |

@@ -35,6 +35,8 @@ impl OpusAudioEncoder {
             encoder.set_bitrate(Bitrate::BitsPerSecond(nz));
         }
         let _ = encoder.set_complexity(5);
+        encoder.set_vbr(true);
+        encoder.set_vbr_constraint(true);
         let _ = encoder.set_packet_loss_perc(5);
 
         Ok(Self {

@@ -63,6 +63,9 @@ void main() {
     ));
 
     expect(find.textContaining('STREAM LOCK'), findsOneWidget);
+    expect(find.text('CAM ON'), findsOneWidget);
+    expect(find.text('PRESETS'), findsOneWidget);
+    expect(find.text('FLASH'), findsOneWidget);
     expect(find.text('FACECAM STUDIO PREVIEW'), findsOneWidget);
     expect(find.textContaining('ENC: SW-FAST'), findsOneWidget);
 

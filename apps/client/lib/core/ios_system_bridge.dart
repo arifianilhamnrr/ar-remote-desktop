@@ -1,13 +1,20 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../src/bridge/generated/api.dart' show DeviceDto;
 
+class MicGainStatus {
+  const MicGainStatus({required this.settable, required this.gain});
+
+  final bool settable;
+  final double gain;
+}
+
 /// Native iOS system integration for TikTok Live ReplayKit audio mixing (F-24),
-/// screen wakelock, and iOS Bonjour (`NetServiceBrowser`) discovery (F-09).
-/// Safe no-op on non-iOS platforms and widget tests.
+/// hardware mic gain, rear LED camera torch/flash, screen wakelock, app support
+/// storage path, and native iOS Bonjour (`NetServiceBrowser`) discovery (F-09).
 class IosSystemBridge {
   const IosSystemBridge._();
 
@@ -47,8 +54,80 @@ class IosSystemBridge {
     }
   }
 
+  static Future<MicGainStatus> getMicGainStatus() async {
+    try {
+      if (Platform.isIOS) {
+        final raw = await _channel.invokeMapMethod<String, dynamic>('getMicGainStatus');
+        if (raw != null) {
+          return MicGainStatus(
+            settable: (raw['settable'] as bool?) ?? false,
+            gain: ((raw['gain'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+          );
+        }
+      }
+    } catch (_) {}
+    return const MicGainStatus(settable: false, gain: 1.0);
+  }
+
+  static Future<MicGainStatus> setMicGain(double gain) async {
+    final clamped = gain.clamp(0.0, 1.0);
+    try {
+      if (Platform.isIOS) {
+        final raw = await _channel.invokeMapMethod<String, dynamic>('setMicGain', clamped);
+        if (raw != null) {
+          return MicGainStatus(
+            settable: (raw['settable'] as bool?) ?? false,
+            gain: ((raw['gain'] as num?)?.toDouble() ?? clamped).clamp(0.0, 1.0),
+          );
+        }
+      }
+    } catch (_) {}
+    return MicGainStatus(settable: false, gain: clamped);
+  }
+
+  /// Control the physical rear LED torch on iOS with brightness `level` (0.05..1.0).
+  static Future<bool> setCameraTorch({
+    required bool enabled,
+    double level = 0.85,
+  }) async {
+    try {
+      if (Platform.isIOS) {
+        final raw = await _channel.invokeMapMethod<String, dynamic>(
+          'setCameraTorch',
+          <String, dynamic>{'enabled': enabled, 'level': level.clamp(0.05, 1.0)},
+        );
+        return (raw?['ok'] as bool?) ?? false;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Platform-appropriate writable directory for saving Studio Presets JSON.
+  static Future<Directory> getSupportDirectory() async {
+    try {
+      if (Platform.isIOS) {
+        final path = await _channel.invokeMethod<String>('getSupportDir');
+        if (path != null && path.isNotEmpty) {
+          final dir = Directory(path);
+          if (!await dir.exists()) {
+            await dir.create(recursive: true);
+          }
+          return dir;
+        }
+      }
+      final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+      if (home != null && home.isNotEmpty) {
+        final dir = Directory('$home/.ar-remote-desktop');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        return dir;
+      }
+    } catch (_) {}
+    return Directory.systemTemp;
+  }
+
   /// Native iOS Bonjour browser for `_ar-remote._tcp.` via `mDNSResponder`.
-  /// Returns null on non-iOS platforms so callers fall back to Rust `mdns-sd`.
   static Future<List<DeviceDto>?> discoverBonjourHosts({
     int timeoutMs = 2500,
   }) async {

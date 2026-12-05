@@ -303,8 +303,8 @@ pub async fn run_with_bundle(
         ..HostStatus::default()
     });
 
-    let peer_slot: Arc<tokio::sync::Mutex<Option<Arc<WebRtcPeer>>>> =
-        Arc::new(tokio::sync::Mutex::new(None));
+    let peer_slot: Arc<std::sync::RwLock<Option<Arc<WebRtcPeer>>>> =
+        Arc::new(std::sync::RwLock::new(None));
     let force_keyframe = Arc::new(AtomicBool::new(true));
     let audio_muted = Arc::new(AtomicBool::new(false));
     let audio_packets_sent = Arc::new(AtomicU64::new(0));
@@ -323,7 +323,8 @@ pub async fn run_with_bundle(
             match message {
                 SignalingMessage::Hello { device: client_dev } => {
                     println!("[webrtc] client hello from '{}' — creating Offer", client_dev.name);
-                    if let Some(old) = rtc_peer.lock().await.take() {
+                    let previous = rtc_peer.write().ok().and_then(|mut g| g.take());
+                    if let Some(old) = previous {
                         old.close().await;
                     }
                     match WebRtcPeer::new_with_udp_addrs(udp_addrs.clone()).await {
@@ -343,7 +344,9 @@ pub async fn run_with_bundle(
                             match candidate.create_offer().await {
                                 Ok(offer_sdp) => {
                                     let peer = Arc::new(candidate);
-                                    *rtc_peer.lock().await = Some(peer);
+                                    if let Ok(mut g) = rtc_peer.write() {
+                                        *g = Some(peer);
+                                    }
                                     rtc_state
                                         .broadcast(SignalingMessage::Offer {
                                             sdp: offer_sdp,
@@ -365,7 +368,7 @@ pub async fn run_with_bundle(
                     }
                 }
                 SignalingMessage::Answer { sdp } => {
-                    let maybe_peer = rtc_peer.lock().await.clone();
+                    let maybe_peer = rtc_peer.read().ok().and_then(|g| g.clone());
                     if let Some(peer) = maybe_peer {
                         match peer.accept_answer(sdp).await {
                             Ok(()) => {
@@ -397,7 +400,7 @@ pub async fn run_with_bundle(
                     sdp_mid,
                     sdp_mline_index,
                 } => {
-                    let maybe_peer = rtc_peer.lock().await.clone();
+                    let maybe_peer = rtc_peer.read().ok().and_then(|g| g.clone());
                     if let Some(peer) = maybe_peer {
                         if let Err(error) =
                             peer.add_ice_candidate(candidate, sdp_mid, sdp_mline_index).await
@@ -415,7 +418,8 @@ pub async fn run_with_bundle(
                         rtc_status.send_modify(|s| s.audio_muted = muted);
                     }
                     ControlCommand::Disconnect | ControlCommand::KillSwitch => {
-                        if let Some(old) = rtc_peer.lock().await.take() {
+                        let previous = rtc_peer.write().ok().and_then(|mut g| g.take());
+                        if let Some(old) = previous {
                             old.close().await;
                         }
                         rtc_status.send_modify(|s| {
@@ -474,19 +478,22 @@ pub async fn run_with_bundle(
                 Err(_) => return,
             };
             let mut was_audio_connected = false;
+            let mut next_send_at: Option<Instant> = None;
             while !*aud_shutdown.borrow() {
                 let Some(chunk) = audio_rx.next_chunk(Duration::from_millis(100)) else {
                     continue;
                 };
                 if aud_muted.load(Ordering::Acquire) {
                     opus.clear_buffer();
+                    next_send_at = None;
                     continue;
                 }
-                let peer = rt.block_on(async { aud_peer.lock().await.clone() });
+                let peer = aud_peer.read().ok().and_then(|g| g.clone());
                 let Some(peer) = peer else {
                     if was_audio_connected {
                         was_audio_connected = false;
                         opus.clear_buffer();
+                        next_send_at = None;
                     }
                     continue;
                 };
@@ -494,29 +501,37 @@ pub async fn run_with_bundle(
                     if was_audio_connected {
                         was_audio_connected = false;
                         opus.clear_buffer();
+                        next_send_at = None;
                     }
                     continue;
                 }
                 if !was_audio_connected {
                     was_audio_connected = true;
                     opus.clear_buffer();
+                    next_send_at = None;
                 }
                 match opus.push_and_encode(&chunk) {
                     Ok(packets) => {
-                        let count = packets.len();
-                        for (idx, pkt) in packets.into_iter().enumerate() {
-                            if let Err(err) = rt.block_on(peer.write_audio(
-                                pkt.data,
-                                Duration::from_millis(u64::from(pkt.frame_ms)),
-                            )) {
+                        for pkt in packets {
+                            let step = Duration::from_millis(u64::from(pkt.frame_ms));
+                            let now = Instant::now();
+                            // Smooth metronome pacing: keeps RTP audio packet arrivals steady at
+                            // 20 ms intervals so iOS WebRTC NetEQ never expands its jitter buffer.
+                            let target = match next_send_at {
+                                Some(t) if now < t => {
+                                    let wait = (t - now).min(Duration::from_millis(18));
+                                    std::thread::sleep(wait);
+                                    t
+                                }
+                                Some(t) if now.saturating_duration_since(t) <= Duration::from_millis(60) => t,
+                                _ => now,
+                            };
+                            next_send_at = Some(target + step);
+
+                            if let Err(err) = rt.block_on(peer.write_audio(pkt.data, step)) {
                                 tracing::warn!("[audio] write_audio error: {err}");
                             } else {
                                 aud_counter.fetch_add(1, Ordering::Relaxed);
-                            }
-                            // If a 1024-sample rollover yields 2 packets from one chunk,
-                            // gently pace the second packet so NetEQ doesn't see a burst.
-                            if count > 1 && idx + 1 < count {
-                                std::thread::sleep(Duration::from_millis(8));
                             }
                         }
                     }
@@ -637,7 +652,7 @@ pub async fn run_with_bundle(
                     continue;
                 };
 
-                let peer = rt.block_on(async { media_peer.lock().await.clone() });
+                let peer = media_peer.read().ok().and_then(|g| g.clone());
                 let is_connected = peer.as_ref().is_some_and(|p| p.is_connected());
 
                 if !is_connected {
@@ -749,7 +764,8 @@ pub async fn run_with_bundle(
 
     // Clean teardown on Kill-Switch / shutdown.
     state.revoke_all().await;
-    if let Some(peer) = peer_slot.lock().await.take() {
+    let remaining = peer_slot.write().ok().and_then(|mut g| g.take());
+    if let Some(peer) = remaining {
         peer.close().await;
     }
     rtc_task.abort();
