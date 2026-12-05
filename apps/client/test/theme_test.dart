@@ -35,4 +35,39 @@ void main() {
     expect(BrutalTokens.elevated.single.blurRadius, 0);
     expect(BrutalTokens.elevated.single.spreadRadius, 0);
   });
+
+  testWidgets('showBrutalSheet lifts content above keyboard viewInsets',
+      (tester) async {
+    tester.view.physicalSize = const Size(375, 667);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: BrutalTheme.light,
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: BrutalButton(
+              label: 'OPEN',
+              onPressed: () => showBrutalSheet<void>(
+                context: context,
+                child: const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Text('PIN INPUT FIELD'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('OPEN'));
+    await tester.pumpAndSettle();
+
+    final rect = tester.getRect(find.text('PIN INPUT FIELD'));
+    // Keyboard occupies y = 407..667; sheet content must stay completely above y = 407.
+    expect(rect.bottom, lessThanOrEqualTo(407));
+  });
 }

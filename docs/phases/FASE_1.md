@@ -52,7 +52,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ### A. Hasil Test Otomatis & Build
 - `cargo test --workspace`: **PASS — 48 test, 0 warning** (`ar-protocol` 9, `ar-capture` 3, `ar-codec` 10 incl. real Opus & H.264, `ar-input` 2, `ar-transport` 11 + `pairing_e2e` 2 incl. 401 auth & QR pair + `webrtc_e2e` 1 incl. H.264+Opus+DataChannel, `ar-host` 6, `ar_client_ffi` 4).
 - `flutter analyze`: **PASS — No issues found**.
-- `flutter test`: **PASS — 6/6 test lolos**.
+- `flutter test`: **PASS — 7/7 test lolos**.
 - Build release Host macOS (`./scripts/build-host-app.sh`): **BERHASIL** → `AR Remote Desktop Host.app` (**12 MB** native Rust, disalin ke `~/Applications`) dan `target/release/ar-host` (**9.4 MB**).
 - Build & Deploy iOS (`flutter build ios --profile` + `xcrun devicectl device install app`): **BERHASIL** → `Runner.app` (**53.7 MB**) ter-install di iPhone SE (`com.arremote.arClient`).
 
@@ -83,6 +83,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 | 10 | QR Pairing hang/gagal & Wi-Fi lokal tidak terdeteksi di iPhone | Pengurutan IP alfabetis memilih interface virtual `feth2572` (`10.87.117.36`) sebelum `en0` (`192.168.0.101`), dan iOS 14+ memblokir raw multicast UDP `mdns-sd` tanpa entitlement | Query default-route IPv4 OS + filter `feth*`/`utun*`, multi-IP pairing fallback (timeout 4s), dan tambah native iOS Bonjour (`NetServiceBrowser`) di `AppDelegate.swift`. |
 | 11 | Stream jalan tapi delay tinggi di Wi-Fi 2.4 GHz | `Sample.duration` tetap 33.33ms bikin jitter buffer WebRTC melar, queue capture/audio terlalu dalam (5 frame video + 16 chunk audio), belum pakai VideoToolbox HW, dan bitrate 4.5 Mbps padat di 2.4 GHz | Implementasi penuh `VideoToolboxEncoder` (`4.18 ms/frame`, zero B-frame), `BoundedQueue(1)` video + `BoundedQueue(8)` audio + wall-clock `Sample.duration`, RTCP NACK/PLI, dan pemilih bitrate `1.5M / 2.5M / 4.0M`. |
 | 12 | Audio jitter/patah tiap ~100 ms | FIFO Opus 10 ms (`max_backlog = 30 ms`) memotong audio saat chunk CoreAudio 21.3 ms bertumpuk sisa 9.9 ms + burst 2 paket sekaligus | Ubah ke Opus 20 ms (`960 sample/ch`, `Application::Audio`, 128 kbps), `max_backlog` 120 ms (unit test 20 chunk = 0 drop), `BoundedQueue(8)` audio, clear FIFO on reconnect, dan pacing 8 ms saat rollover. |
+| 13 | Input PIN & Manual IP ketutup keyboard iOS | `Padding(bottom: MediaQuery.of(context).viewInsets.bottom)` dihitung dari `context` induk sebelum sheet dibuka (nilai `0`) dan tidak rebuild saat keyboard naik | Pindahkan `MediaQuery.viewInsetsOf(sheetContext).bottom` ke dalam `builder` `showBrutalSheet` + tambah `SafeArea(bottom: bottomInset == 0)` dan regression test keyboard di `theme_test.dart`. |
 
 ---
 

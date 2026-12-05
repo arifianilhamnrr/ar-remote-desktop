@@ -178,12 +178,23 @@ Future<T?> showBrutalSheet<T>({
       top: BorderSide(color: BrutalColors.ink, width: BrutalTokens.heavy),
     ),
     builder: (sheetContext) {
-      final content = SafeArea(child: SingleChildScrollView(child: child));
-      if (maxHeightFraction == null) return content;
-      final maxHeight =
-          MediaQuery.of(sheetContext).size.height * maxHeightFraction;
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
+      final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
+      final screenHeight = MediaQuery.sizeOf(sheetContext).height;
+      Widget content = SafeArea(
+        top: false,
+        bottom: bottomInset == 0,
+        child: SingleChildScrollView(child: child),
+      );
+      if (maxHeightFraction != null) {
+        content = ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: screenHeight * maxHeightFraction,
+          ),
+          child: content,
+        );
+      }
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottomInset),
         child: content,
       );
     },

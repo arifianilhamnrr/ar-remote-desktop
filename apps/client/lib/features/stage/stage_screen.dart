@@ -395,6 +395,7 @@ class _StageScreenState extends State<StageScreen> {
             final name = await showDialog<String>(
               context: sheetCtx,
               builder: (dlgCtx) => AlertDialog(
+                scrollable: true,
                 backgroundColor: BrutalColors.paper,
                 title: Text('SIMPAN PRESET BARU',
                     style: Theme.of(context).textTheme.titleLarge),

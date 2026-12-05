@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/ios_system_bridge.dart';
 import '../../core/rust_bridge.dart';
@@ -125,57 +126,116 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     required int port,
   }) {
     final pinController = TextEditingController();
+    var submitted = false;
+
+    Future<void> submitPin(BuildContext sheetCtx) async {
+      if (submitted) return;
+      final pin = pinController.text.trim();
+      if (pin.length < 6) return;
+      submitted = true;
+      Navigator.pop(sheetCtx);
+      await _pairWithPinAndOpen(
+        hostName: hostName,
+        ip: ip,
+        port: port,
+        pin: pin,
+      );
+    }
+
     showBrutalSheet<void>(
       context: context,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          20 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('PAIR WITH $hostName', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 6),
-            BrutalBadge(label: '$ip:$port', color: BrutalColors.blue, small: true),
-            const SizedBox(height: 16),
-            TextField(
-              controller: pinController,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              autofocus: true,
-              style: BrutalTokens.mono.copyWith(fontSize: 22),
-              decoration: const InputDecoration(
-                labelText: '6-DIGIT PIN DI LAPTOP',
-                hintText: '123456',
-                filled: true,
-                fillColor: BrutalColors.white,
-                border: OutlineInputBorder(
-                  borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+      child: StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final pinLen = pinController.text.trim().length;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'PAIR WITH $hostName',
+                        style: Theme.of(context).textTheme.titleLarge,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    BrutalButton(
+                      label: '✕',
+                      small: true,
+                      variant: BrutalVariant.ghost,
+                      onPressed: () => Navigator.pop(sheetCtx),
+                    ),
+                  ],
                 ),
-              ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    BrutalBadge(
+                        label: '$ip:$port', color: BrutalColors.blue, small: true),
+                    const SizedBox(width: 8),
+                    BrutalBadge(
+                      label: '$pinLen/6 DIGIT',
+                      color: pinLen == 6
+                          ? BrutalColors.mint
+                          : BrutalColors.yellow,
+                      small: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: pinController,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  autofocus: true,
+                  textAlign: TextAlign.center,
+                  style: BrutalTokens.mono.copyWith(
+                    fontSize: 26,
+                    letterSpacing: 8,
+                  ),
+                  onChanged: (_) => setSheetState(() {}),
+                  onSubmitted: (_) => submitPin(sheetCtx),
+                  decoration: const InputDecoration(
+                    labelText: '6-DIGIT PIN DI LAPTOP',
+                    hintText: '000000',
+                    filled: true,
+                    fillColor: BrutalColors.white,
+                    border: OutlineInputBorder(
+                      borderSide: BorderSide(
+                          color: BrutalColors.ink, width: BrutalTokens.stroke),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                BrutalButton(
+                  label: 'PAIR & MIRROR →',
+                  variant: BrutalVariant.mint,
+                  expanded: true,
+                  onPressed: () async {
+                    final pin = pinController.text.trim();
+                    if (pin.isEmpty) return;
+                    submitted = true;
+                    Navigator.pop(sheetCtx);
+                    await _pairWithPinAndOpen(
+                      hostName: hostName,
+                      ip: ip,
+                      port: port,
+                      pin: pin,
+                    );
+                  },
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            BrutalButton(
-              label: 'PAIR & MIRROR →',
-              variant: BrutalVariant.mint,
-              expanded: true,
-              onPressed: () async {
-                final pin = pinController.text.trim();
-                Navigator.pop(context);
-                await _pairWithPinAndOpen(
-                  hostName: hostName,
-                  ip: ip,
-                  port: port,
-                  pin: pin,
-                );
-              },
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -187,121 +247,144 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
     showBrutalSheet<void>(
       context: context,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          20 + MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('MANUAL IP CONNECT', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 14),
-            TextField(
-              controller: ipController,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'LAPTOP IP (atau paste PAIR URI)',
-                hintText: '192.168.0.101',
-                filled: true,
-                fillColor: BrutalColors.white,
-                border: OutlineInputBorder(
-                  borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+      child: Builder(
+        builder: (sheetCtx) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('MANUAL IP CONNECT',
+                      style: Theme.of(context).textTheme.titleLarge),
+                  BrutalButton(
+                    label: '✕',
+                    small: true,
+                    variant: BrutalVariant.ghost,
+                    onPressed: () => Navigator.pop(sheetCtx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: ipController,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'LAPTOP IP (atau paste PAIR URI)',
+                  hintText: '192.168.0.101',
+                  filled: true,
+                  fillColor: BrutalColors.white,
+                  border: OutlineInputBorder(
+                    borderSide: BorderSide(
+                        color: BrutalColors.ink, width: BrutalTokens.stroke),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: portController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'PORT',
-                      filled: true,
-                      fillColor: BrutalColors.white,
-                      border: OutlineInputBorder(
-                        borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: portController,
+                      keyboardType: TextInputType.number,
+                      textInputAction: TextInputAction.next,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'PORT',
+                        filled: true,
+                        fillColor: BrutalColors.white,
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(
+                              color: BrutalColors.ink,
+                              width: BrutalTokens.stroke),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: TextField(
-                    controller: pinController,
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    decoration: const InputDecoration(
-                      labelText: '6-DIGIT PIN',
-                      counterText: '',
-                      filled: true,
-                      fillColor: BrutalColors.white,
-                      border: OutlineInputBorder(
-                        borderSide: BorderSide(color: BrutalColors.ink, width: BrutalTokens.stroke),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: pinController,
+                      keyboardType: TextInputType.number,
+                      textInputAction: TextInputAction.done,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: '6-DIGIT PIN',
+                        filled: true,
+                        fillColor: BrutalColors.white,
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(
+                              color: BrutalColors.ink,
+                              width: BrutalTokens.stroke),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            BrutalButton(
-              label: 'CONNECT & MIRROR →',
-              variant: BrutalVariant.primary,
-              expanded: true,
-              onPressed: () async {
-                final rawInput = ipController.text.trim();
-                final pin = pinController.text.trim();
-                final port = int.tryParse(portController.text.trim()) ?? 7878;
-                Navigator.pop(context);
+                ],
+              ),
+              const SizedBox(height: 14),
+              BrutalButton(
+                label: 'CONNECT & MIRROR →',
+                variant: BrutalVariant.primary,
+                expanded: true,
+                onPressed: () async {
+                  final rawInput = ipController.text.trim();
+                  final pin = pinController.text.trim();
+                  final port = int.tryParse(portController.text.trim()) ?? 7878;
+                  Navigator.pop(sheetCtx);
 
-                if (rawInput.startsWith('arremote://pair')) {
-                  try {
-                    final qr = RustBridge.decodePairingUri(rawInput);
-                    if (pin.isEmpty) {
-                      setState(() => _pairing = true);
-                      final res = await RustBridge.pairWithQr(
-                        uri: rawInput,
-                        pubkey: 'ios-ar-client',
-                      );
-                      if (!mounted) return;
-                      setState(() => _pairing = false);
-                      if (res.accepted && res.sessionToken != null) {
-                        _openStage(
+                  if (rawInput.startsWith('arremote://pair')) {
+                    try {
+                      final qr = RustBridge.decodePairingUri(rawInput);
+                      if (pin.isEmpty) {
+                        setState(() => _pairing = true);
+                        final res = await RustBridge.pairWithQr(
+                          uri: rawInput,
+                          pubkey: 'ios-ar-client',
+                        );
+                        if (!mounted) return;
+                        setState(() => _pairing = false);
+                        if (res.accepted && res.sessionToken != null) {
+                          _openStage(
+                            hostName: qr.hostId,
+                            hostIp: qr.ips.first,
+                            hostPort: qr.port,
+                            sessionToken: res.sessionToken!,
+                          );
+                        }
+                      } else {
+                        await _pairWithPinAndOpen(
                           hostName: qr.hostId,
-                          hostIp: qr.ips.first,
-                          hostPort: qr.port,
-                          sessionToken: res.sessionToken!,
+                          ip: qr.ips.first,
+                          port: qr.port,
+                          pin: pin,
                         );
                       }
-                    } else {
-                      await _pairWithPinAndOpen(
-                        hostName: qr.hostId,
-                        ip: qr.ips.first,
-                        port: qr.port,
-                        pin: pin,
-                      );
+                    } catch (e) {
+                      if (mounted) {
+                        setState(() => _bannerError = 'URI tidak valid: $e');
+                      }
                     }
-                  } catch (e) {
-                    if (mounted) setState(() => _bannerError = 'URI tidak valid: $e');
+                  } else if (rawInput.isNotEmpty) {
+                    await _pairWithPinAndOpen(
+                      hostName: rawInput,
+                      ip: rawInput,
+                      port: port,
+                      pin: pin,
+                    );
                   }
-                } else if (rawInput.isNotEmpty) {
-                  await _pairWithPinAndOpen(
-                    hostName: rawInput,
-                    ip: rawInput,
-                    port: port,
-                    pin: pin,
-                  );
-                }
-              },
-            ),
-          ],
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
