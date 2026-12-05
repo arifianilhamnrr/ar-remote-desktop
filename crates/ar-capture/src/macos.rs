@@ -473,6 +473,12 @@ impl AudioCaptureHandle {
     }
 }
 
+impl crate::AudioReceiver for AudioCaptureHandle {
+    fn next_chunk(&self, timeout: Duration) -> Option<AudioChunk> {
+        self.channels.next_audio(timeout)
+    }
+}
+
 impl VideoCapturer for ScreenCaptureKitCapturer {
     fn start(&mut self, target: CaptureTarget) -> Result<(), CaptureError> {
         if self.stream.is_some() {

@@ -1078,7 +1078,7 @@ class _StageScreenState extends State<StageScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'CUTOUT menghapus latar belakang langsung di Apple Neural Engine (iPhone) jadi badan kamu tampil transparan di atas game.',
+                  'CUTOUT menghapus latar belakang langsung di perangkat (Apple Vision di iOS / ML Kit di Android) jadi badan kamu tampil transparan di atas game.',
                   style: Theme.of(context)
                       .textTheme
                       .bodyMedium
@@ -1920,6 +1920,13 @@ class _StageScreenState extends State<StageScreen> {
     Widget inner;
     if (_chat.isWebViewMode && Platform.isIOS) {
       inner = UiKitView(
+        key: ValueKey<String>(_chat.webViewUrl!),
+        viewType: 'ar.remote/chat_webview',
+        creationParams: <String, dynamic>{'url': _chat.webViewUrl!},
+        creationParamsCodec: const StandardMessageCodec(),
+      );
+    } else if (_chat.isWebViewMode && Platform.isAndroid) {
+      inner = AndroidView(
         key: ValueKey<String>(_chat.webViewUrl!),
         viewType: 'ar.remote/chat_webview',
         creationParams: <String, dynamic>{'url': _chat.webViewUrl!},

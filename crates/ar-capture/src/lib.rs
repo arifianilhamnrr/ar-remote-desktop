@@ -2,12 +2,18 @@
 //! `#[cfg(target_os = "...")]` modules; no platform code does I/O on the
 //! encoder thread.
 
+pub mod convert;
 pub mod queue;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::ScreenCaptureKitCapturer;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod desktop;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub use desktop::DesktopCapturer;
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -80,6 +86,11 @@ pub trait AudioCapturer {
     fn start(&mut self) -> Result<(), CaptureError>;
     fn next_chunk(&mut self, timeout: Duration) -> Option<AudioChunk>;
     fn stop(&mut self);
+}
+
+/// Platform-independent handle for pulling captured system audio chunks.
+pub trait AudioReceiver: Send + 'static {
+    fn next_chunk(&self, timeout: Duration) -> Option<AudioChunk>;
 }
 
 /// Deterministic capturer used by transport/codec tests and loopback mode.

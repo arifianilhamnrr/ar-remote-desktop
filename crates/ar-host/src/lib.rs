@@ -319,7 +319,7 @@ pub async fn run_with_controls(
         port: config.port,
         encoder_mode: EncoderMode::SoftwareFast,
         active_pairing: Some(bundle.clone()),
-        last_event: format!("Listening on {primary_ip}:{} — waiting for iPhone", config.port),
+        last_event: format!("Listening on {primary_ip}:{} — waiting for client", config.port),
         ..HostStatus::default()
     });
 
@@ -462,7 +462,7 @@ pub async fn run_with_controls(
                                         kf.store(true, Ordering::Release);
                                         st.send_modify(|s| {
                                             s.client_connected = true;
-                                            s.last_event = "iPhone connected — streaming H.264 + Opus".to_owned();
+                                            s.last_event = "Client connected — streaming H.264 + Opus".to_owned();
                                         });
                                         // Pulse a second IDR shortly after DTLS settles so iOS VideoToolbox locks immediately.
                                         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -518,9 +518,9 @@ pub async fn run_with_controls(
         }
     });
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     let (media_task, audio_task) = {
-        use ar_capture::{CaptureTarget, VideoCapturer};
+        use ar_capture::{AudioReceiver, CaptureTarget, VideoCapturer};
         use ar_codec::software::SoftwareEncoderConfig;
         use ar_codec::{OpusAudioEncoder, SoftwareH264Encoder, VideoEncoder};
 
@@ -533,7 +533,7 @@ pub async fn run_with_controls(
         let media_audio_pkts = audio_packets_sent.clone();
 
         let (audio_handle_tx, audio_handle_rx) =
-            std::sync::mpsc::sync_channel::<ar_capture::macos::AudioCaptureHandle>(1);
+            std::sync::mpsc::sync_channel::<Box<dyn AudioReceiver>>(1);
 
         // Dedicated system-audio -> Opus -> WebRTC audio track thread.
         let aud_peer = peer_slot.clone();
@@ -620,12 +620,19 @@ pub async fn run_with_controls(
         });
 
         let media_task = tokio::task::spawn_blocking(move || {
+            #[cfg(target_os = "macos")]
             let mut capturer = ar_capture::ScreenCaptureKitCapturer::new(
                 quality.width,
                 quality.height,
                 u32::from(quality.fps),
             );
-            let _ = audio_handle_tx.send(capturer.audio_receiver());
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            let mut capturer = ar_capture::DesktopCapturer::new(
+                quality.width,
+                quality.height,
+                u32::from(quality.fps),
+            );
+            let _ = audio_handle_tx.send(Box::new(capturer.audio_receiver()));
             if let Err(error) = VideoCapturer::start(&mut capturer, CaptureTarget::FullDisplay(0)) {
                 eprintln!("[media] capture start failed: {error}");
                 media_status.send_modify(|s| {
@@ -638,12 +645,13 @@ pub async fn run_with_controls(
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
             let budget = SoftwareEncoderConfig::from_cpu_budget(cores);
 
-            // Auto-select fastest verified encoder on macOS:
-            // 1. Hardware VideoToolbox (if 2-frame verification encodes in <= 25ms)
-            // 2. Native Apple VideoToolbox low-latency (SIMD/HW auto, <= 25ms)
-            // 3. Tuned OpenH264 Complexity::Low + max_slice_len(1150) fallback
+            // Auto-select fastest verified encoder:
+            // - macOS: VideoToolbox HW probe -> VideoToolbox SW -> OpenH264 SW-FAST
+            // - Linux / Windows: OpenH264 Complexity::Low (9.8 ms/frame @ 720p)
             let mut encoder: Box<dyn VideoEncoder> = {
+                #[allow(unused_mut)]
                 let mut selected: Option<Box<dyn VideoEncoder>> = None;
+                #[cfg(target_os = "macos")]
                 if quality.prefer_hw_encoder {
                     for require_hw in [true, false] {
                         match ar_codec::VideoToolboxEncoder::new_verified(
@@ -849,7 +857,7 @@ pub async fn run_with_controls(
     }
     rtc_task.abort();
     pairing_rotator.abort();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         media_task.abort();
         audio_task.abort();

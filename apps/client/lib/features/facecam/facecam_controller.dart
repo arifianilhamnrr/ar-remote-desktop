@@ -60,7 +60,7 @@ class FacecamController {
     if (_active) return;
     _error = null;
 
-    if (_bgMode != FacecamBgMode.off && Platform.isIOS) {
+    if (_bgMode != FacecamBgMode.off && (Platform.isIOS || Platform.isAndroid)) {
       final info = await IosSystemBridge.startSegmentedCamera(
         front: _frontCamera,
         mirrored: _mirrored,

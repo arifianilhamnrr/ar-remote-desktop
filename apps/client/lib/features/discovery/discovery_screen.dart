@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -75,8 +77,24 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     }
   }
 
+  String get _clientPubkey => switch (Platform.operatingSystem) {
+        'ios' => 'ios-ar-client',
+        'android' => 'android-ar-client',
+        'linux' => 'linux-ar-client',
+        'windows' => 'windows-ar-client',
+        'macos' => 'macos-ar-client',
+        _ => 'ar-client',
+      };
+
+  bool get _supportsCameraQr =>
+      Platform.isIOS || Platform.isAndroid || Platform.isMacOS;
+
   /// 1-step QR flow: Scan QR -> POST /pair/qr (using QR secret token) -> open Live Stage.
   Future<void> _scanAndConnect() async {
+    if (!_supportsCameraQr) {
+      _openManualModal();
+      return;
+    }
     final uri = await Navigator.of(context).push<String>(
       MaterialPageRoute<String>(builder: (_) => const QrScannerScreen()),
     );
@@ -90,7 +108,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       final qr = RustBridge.decodePairingUri(uri);
       final result = await RustBridge.pairWithQr(
         uri: uri,
-        pubkey: 'ios-ar-client',
+        pubkey: _clientPubkey,
       );
       if (!mounted) return;
       final token = result.sessionToken;
@@ -348,7 +366,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         setState(() => _pairing = true);
                         final res = await RustBridge.pairWithQr(
                           uri: rawInput,
-                          pubkey: 'ios-ar-client',
+                          pubkey: _clientPubkey,
                         );
                         if (!mounted) return;
                         setState(() => _pairing = false);
@@ -405,7 +423,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         ip: ip,
         port: port,
         pin: pin,
-        pubkey: 'ios-ar-client',
+        pubkey: _clientPubkey,
       );
       if (!mounted) return;
       setState(() => _pairing = false);
@@ -481,8 +499,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           children: [
             // Hero CTA per docs/DESIGN.md
             BrutalButton(
-              label: _pairing ? 'PAIRING TO LAPTOP...' : '⊞ SCAN QR CODE',
-              icon: Icons.qr_code_scanner,
+              label: _pairing
+                  ? 'PAIRING TO LAPTOP...'
+                  : (_supportsCameraQr ? '⊞ SCAN QR CODE' : '⊞ PASTE PAIR URI / IP'),
+              icon: _supportsCameraQr ? Icons.qr_code_scanner : Icons.lan,
               expanded: true,
               onPressed: () {
                 if (!_pairing) _scanAndConnect();

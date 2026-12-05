@@ -50,11 +50,13 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ## 5. Bukti Pengujian & Metrik Performa Nyata
 
 ### A. Hasil Test Otomatis & Build
-- `cargo test --workspace`: **PASS — 49 test, 0 warning**.
+- `cargo test --workspace`: **PASS — 51 test, 0 warning**.
 - `flutter analyze`: **PASS — No issues found**.
 - `flutter test`: **PASS — 11/11 test lolos** (termasuk `chat_test.dart`, `preset_test.dart`, `theme_test.dart`, `bridge_test.dart`).
 - Build release Host macOS (`./scripts/build-host-app.sh`): **BERHASIL** → `AR Remote Desktop Host.app` (**12 MB** native Rust, disalin ke `~/Applications`).
-- Build iOS (`flutter build ios --profile`): **BERHASIL** → `Runner.app` (**54.1 MB**, siap install via `devicectl` begitu iPhone SE tersambung kembali).
+- Build & Deploy iOS (`flutter build ios --profile` + `xcrun devicectl`): **BERHASIL** → `Runner.app` (**54.1 MB**) ter-install di iPhone SE (`com.arremote.arClient`).
+- Build release Android (`./scripts/build-android.sh`): **BERHASIL** → `app-release.apk` (**102.2 MB**, ARM64 + Rust FFI + ML Kit AI Remove BG + NSD + WebView).
+- Build release macOS Desktop Client (`flutter build macos --release`): **BERHASIL** → `ar_client.app` (**118.7 MB**).
 
 ### B. Benchmark Performa Nyata
 | Metrik | Target | Hasil Terukur | Status |

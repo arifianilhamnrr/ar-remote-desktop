@@ -40,13 +40,15 @@ class SegmentedCameraInfo {
   final String? reason;
 }
 
-/// Native iOS system integration for TikTok Live ReplayKit audio mixing (F-24),
-/// hardware mic gain, rear LED camera torch/flash, screen wakelock, app support
-/// storage path, and native iOS Bonjour (`NetServiceBrowser`) discovery (F-09).
+/// Cross-platform native system integration (iOS + Android + Desktop fallbacks)
+/// for streaming audio setup (F-24), mic VU meter & gain, rear LED flash/torch,
+/// on-device AI background removal (Apple Vision / ML Kit), screen wakelock,
+/// persistent preset storage, and native LAN mDNS/Bonjour/NSD discovery (F-09).
 class IosSystemBridge {
   const IosSystemBridge._();
 
   static const MethodChannel _channel = MethodChannel('ar.remote/system');
+  static bool get _isMobile => Platform.isIOS || Platform.isAndroid;
 
   static Future<bool> configureReplayKitAudio() async {
     try {
@@ -63,6 +65,8 @@ class IosSystemBridge {
             appleAudioMode: AppleAudioMode.default_,
           ),
         );
+      }
+      if (_isMobile) {
         final ok = await _channel.invokeMethod<bool>('configureReplayKitAudio');
         return ok ?? false;
       }
@@ -74,17 +78,17 @@ class IosSystemBridge {
 
   static Future<void> setWakelock(bool enabled) async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         await _channel.invokeMethod<bool>('setWakelock', enabled);
       }
     } catch (_) {
-      // Widget tests or non-iOS platforms.
+      // Widget tests or desktop platforms.
     }
   }
 
   static Future<MicGainStatus> getMicGainStatus() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final raw = await _channel.invokeMapMethod<String, dynamic>('getMicGainStatus');
         if (raw != null) {
           return MicGainStatus(
@@ -100,7 +104,7 @@ class IosSystemBridge {
   static Future<MicGainStatus> setMicGain(double gain) async {
     final clamped = gain.clamp(0.0, 1.0);
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final raw = await _channel.invokeMapMethod<String, dynamic>('setMicGain', clamped);
         if (raw != null) {
           return MicGainStatus(
@@ -115,7 +119,7 @@ class IosSystemBridge {
 
   static Future<bool> startMicMeter() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         return (await _channel.invokeMethod<bool>('startMicMeter')) ?? false;
       }
     } catch (_) {}
@@ -124,7 +128,7 @@ class IosSystemBridge {
 
   static Future<MicLevelSample> getMicLevel() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final raw = await _channel.invokeMapMethod<String, dynamic>('getMicLevel');
         if (raw != null) {
           return MicLevelSample(
@@ -140,20 +144,21 @@ class IosSystemBridge {
 
   static Future<void> stopMicMeter() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         await _channel.invokeMethod<bool>('stopMicMeter');
       }
     } catch (_) {}
   }
 
-  /// Start native iOS Apple Vision person segmentation camera (`FlutterTexture`).
+  /// Start native on-device AI person segmentation camera (`FlutterTexture`):
+  /// Apple Vision Neural Engine on iOS 15+ and Google ML Kit on Android.
   static Future<SegmentedCameraInfo> startSegmentedCamera({
     required bool front,
     required bool mirrored,
     required String bgMode,
   }) async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final raw = await _channel.invokeMapMethod<String, dynamic>(
           'startSegmentedCamera',
           <String, dynamic>{
@@ -177,7 +182,7 @@ class IosSystemBridge {
     }
     return const SegmentedCameraInfo(
       ok: false,
-      reason: 'Remove Background native tersedia di iOS 15+.',
+      reason: 'Remove Background native tersedia di iOS 15+ & Android.',
     );
   }
 
@@ -187,7 +192,7 @@ class IosSystemBridge {
     String? bgMode,
   }) async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         await _channel.invokeMethod<bool>(
           'updateSegmentedCamera',
           <String, dynamic>{
@@ -202,19 +207,19 @@ class IosSystemBridge {
 
   static Future<void> stopSegmentedCamera() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         await _channel.invokeMethod<bool>('stopSegmentedCamera');
       }
     } catch (_) {}
   }
 
-  /// Control the physical rear LED torch on iOS with brightness `level` (0.05..1.0).
+  /// Control the physical rear LED torch on iOS & Android with brightness `level` (0.05..1.0).
   static Future<bool> setCameraTorch({
     required bool enabled,
     double level = 0.85,
   }) async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final raw = await _channel.invokeMapMethod<String, dynamic>(
           'setCameraTorch',
           <String, dynamic>{'enabled': enabled, 'level': level.clamp(0.05, 1.0)},
@@ -228,7 +233,7 @@ class IosSystemBridge {
   /// Platform-appropriate writable directory for saving Studio Presets JSON.
   static Future<Directory> getSupportDirectory() async {
     try {
-      if (Platform.isIOS) {
+      if (_isMobile) {
         final path = await _channel.invokeMethod<String>('getSupportDir');
         if (path != null && path.isNotEmpty) {
           final dir = Directory(path);
@@ -250,12 +255,13 @@ class IosSystemBridge {
     return Directory.systemTemp;
   }
 
-  /// Native iOS Bonjour browser for `_ar-remote._tcp.` via `mDNSResponder`.
+  /// Native mobile Bonjour/NSD browser for `_ar-remote._tcp.` (iOS `NetServiceBrowser`
+  /// and Android `NsdManager`). Returns `null` on desktop so Rust `mdns-sd` runs.
   static Future<List<DeviceDto>?> discoverBonjourHosts({
     int timeoutMs = 2500,
   }) async {
     try {
-      if (!Platform.isIOS) return null;
+      if (!_isMobile) return null;
       final raw = await _channel.invokeListMethod<dynamic>(
         'discoverBonjourHosts',
         timeoutMs,

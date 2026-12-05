@@ -276,7 +276,7 @@ impl eframe::App for HostApp {
                             let (badge_txt, badge_col) = if self.last_status.client_connected {
                                 ("● STREAMING", ACCENT_MINT)
                             } else if self.running {
-                                ("● WAITING IPHONE", ACCENT_YELLOW)
+                                ("● WAITING CLIENT", ACCENT_YELLOW)
                             } else {
                                 ("○ IDLE", BG_ALT)
                             };
@@ -457,7 +457,7 @@ impl eframe::App for HostApp {
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(
-                                        "QR & PIN otomatis refresh saat habis atau setelah dipakai.",
+                                        "Scan QR di iOS / Android / Client — QR & PIN otomatis refresh.",
                                     )
                                     .strong()
                                     .size(11.5)

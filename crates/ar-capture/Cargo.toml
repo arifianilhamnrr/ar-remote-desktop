@@ -22,3 +22,7 @@ objc2-screen-capture-kit.workspace = true
 block2.workspace = true
 dispatch2.workspace = true
 objc2-core-graphics.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+xcap = "0.9"
+cpal = "0.15"
