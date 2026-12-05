@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AR Remote Desktop Client
+GenericName=Remote Desktop & Facecam Studio Client
+Comment=Multi-platform Neobrutalism remote desktop receiver and Facecam Studio
+Exec=ar_client
+Icon=ar-remote
+Terminal=false
+Categories=Utility;AudioVideo;Network;
+Keywords=remote;desktop;mirroring;facecam;streaming;webrtc;
+StartupNotify=true

@@ -1,0 +1,27 @@
+# Maintainer: Arifian Ilham <arifianilhamnur@gmail.com>
+# Arch Linux / CachyOS (Hyprland Wayland & X11) PKGBUILD for AR Remote Desktop Host
+pkgname=ar-remote-host
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Ultra-low latency Rust local screen mirroring & remote desktop host with Neobrutalism GUI"
+arch=('x86_64' 'aarch64')
+url="https://github.com/arifianilhamnrr/ar-remote-desktop"
+license=('MIT' 'Apache-2.0')
+depends=('pipewire' 'alsa-lib' 'libxcb' 'libxkbcommon' 'wayland' 'mesa')
+makedepends=('cargo' 'rust' 'pkgconf' 'clang')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "ar-remote-desktop-$pkgver"
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked -p ar-host -p ar-host-ui || cargo build --release -p ar-host -p ar-host-ui
+}
+
+package() {
+  cd "ar-remote-desktop-$pkgver"
+  install -Dm755 target/release/ar-host "$pkgdir/usr/bin/ar-host"
+  install -Dm755 target/release/ar-host-ui "$pkgdir/usr/bin/ar-host-ui"
+  install -Dm644 packaging/linux/ar-remote-host.desktop "$pkgdir/usr/share/applications/ar-remote-host.desktop"
+  install -Dm644 packaging/linux/ar-remote.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/ar-remote.svg"
+}

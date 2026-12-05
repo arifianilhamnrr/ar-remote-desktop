@@ -42,5 +42,14 @@ Cargo.lock
 *.app/
 **/Podfile.lock
 
-# Logs
+# Logs & Release Packages (uploaded to GitHub Releases, never committed)
 *.log
+/dist/
+*.dmg
+*.pkg
+*.deb
+*.AppImage
+*.apk
+*.ipa
+*.msi
+*.exe

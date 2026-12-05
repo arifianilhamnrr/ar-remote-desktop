@@ -1,0 +1,207 @@
+name: Build & Release Multi-Platform Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux (.deb, .AppImage, .tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux capture & GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libpipewire-0.3-dev \
+            libasound2-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libclang-dev \
+            clang \
+            pkg-config \
+            libgtk-3-dev \
+            ninja-build \
+            liblzma-dev \
+            libblkid-dev \
+            libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust Host (Linux release)
+        run: cargo build --release -p ar-host -p ar-host-ui
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Linux Client (best-effort)
+        continue-on-error: true
+        working-directory: apps/client
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter build linux --release
+
+      - name: Package .deb, .AppImage & .tar.gz
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+        run: |
+          VERSION="${VERSION#v}"
+          chmod +x scripts/package-linux.sh
+          VERSION="$VERSION" ./scripts/package-linux.sh
+          cp packaging/linux/PKGBUILD dist/PKGBUILD
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  macos:
+    name: macOS (.dmg, .pkg) & iOS (.ipa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Rust Host (.app)
+        run: |
+          chmod +x scripts/build-host-app.sh scripts/package-macos.sh scripts/package-ios-ipa.sh
+          ./scripts/build-host-app.sh
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter macOS Desktop Client (best-effort)
+        continue-on-error: true
+        working-directory: apps/client
+        run: |
+          flutter config --enable-macos-desktop --no-enable-swift-package-manager
+          flutter pub get
+          flutter build macos --release
+
+      - name: Build unsigned iOS IPA (best-effort)
+        continue-on-error: true
+        working-directory: apps/client
+        run: |
+          flutter build ios --release --no-codesign
+
+      - name: Package .dmg, .pkg & .ipa
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+        run: |
+          VERSION="${VERSION#v}"
+          VERSION="$VERSION" ./scripts/package-macos.sh
+          if [ -d apps/client/build/ios/iphoneos/Runner.app ]; then
+            VERSION="$VERSION" ./scripts/package-ios-ipa.sh
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+
+  windows:
+    name: Windows (.exe installer, .zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust Host (Windows release)
+        run: cargo build --release -p ar-host -p ar-host-ui
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Windows Client (best-effort)
+        continue-on-error: true
+        working-directory: apps/client
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Windows .exe installer & .zip
+        shell: pwsh
+        env:
+          RAW_VER: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+        run: |
+          $ver = $env:RAW_VER -replace '^v',''
+          .\scripts\package-windows.ps1 -Version $ver
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/*
+
+  android:
+    name: Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build & Package Android ARM64 APK
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+        run: |
+          VERSION="${VERSION#v}"
+          chmod +x scripts/package-android.sh
+          VERSION="$VERSION" ./scripts/package-android.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [linux, macos, windows, android]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List packaged artifacts
+        run: ls -lh release-assets
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

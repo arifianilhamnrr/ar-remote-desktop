@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AR Remote Desktop Host
+GenericName=Remote Desktop & Screen Mirroring Host
+Comment=Ultra-low latency Rust screen & system audio streaming host (Neobrutalism Companion)
+Exec=ar-host-ui
+Icon=ar-remote
+Terminal=false
+Categories=Utility;AudioVideo;Network;
+Keywords=remote;desktop;mirroring;streaming;tiktok;webrtc;
+StartupNotify=true
