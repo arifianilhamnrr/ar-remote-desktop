@@ -70,10 +70,14 @@ void main() {
     expect(find.text('FACECAM STUDIO PREVIEW'), findsOneWidget);
     expect(find.textContaining('ENC: SW-FAST'), findsOneWidget);
 
-    // Open Screen Mirror studio sheet and verify size/position controls
+    // Open Screen Mirror studio sheet and verify layout, rotation & size controls
     await tester.tap(find.text('SCREEN'));
     await tester.pumpAndSettle();
     expect(find.text('SCREEN MIRROR'), findsOneWidget);
+    expect(find.text('GAME ATAS'), findsOneWidget);
+    expect(find.text('CAM ATAS'), findsOneWidget);
+    expect(find.text('ROTASI SCREEN'), findsOneWidget);
+    expect(find.text('ORIENTASI LAYAR HP'), findsOneWidget);
     expect(find.text('TOP HALF 9:16'), findsOneWidget);
     expect(find.text('SCREEN SIZE / ZOOM'), findsOneWidget);
     await tester.ensureVisible(find.text('DONE'));
@@ -81,11 +85,17 @@ void main() {
     await tester.tap(find.text('DONE'));
     await tester.pumpAndSettle();
 
-    // Open Cam Studio sheet and verify webcam size/position sliders & corner snaps
+    // Open Cam Studio sheet: verify floating sliders, then switch to Split layout
     await tester.tap(find.text('CAM STUDIO'));
     await tester.pumpAndSettle();
+    expect(find.text('ROTASI WEBCAM'), findsOneWidget);
     expect(find.text('WEBCAM SIZE'), findsOneWidget);
     expect(find.text('↖ KIRI ATAS'), findsOneWidget);
+    await tester.tap(find.text('GAME ATAS'));
+    await tester.pumpAndSettle();
+    expect(find.text('RASIO SPLIT'), findsOneWidget);
+    expect(find.text('WEBCAM ZOOM'), findsOneWidget);
+    expect(find.text('WEBCAM SPLIT PANE (OFF)'), findsOneWidget);
     await tester.ensureVisible(find.text('DONE'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('DONE'));

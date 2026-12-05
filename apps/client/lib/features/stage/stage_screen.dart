@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../core/ios_system_bridge.dart';
@@ -48,6 +49,8 @@ class _StageScreenState extends State<StageScreen> {
   static const double _maxCamScale = 2.50;
   static const double _minScreenScale = 0.40;
   static const double _maxScreenScale = 2.50;
+  static const double _minSplitRatio = 0.25;
+  static const double _maxSplitRatio = 0.75;
 
   bool _cleanMode = false;
   bool _remoteMode = false;
@@ -60,11 +63,20 @@ class _StageScreenState extends State<StageScreen> {
   double _micGain = 0.85;
   bool _micGainSettable = false;
 
-  /// Screen Mirror viewport transform (saved inside Studio Presets).
+  /// Canvas layout, Screen Mirror & Split Webcam viewport transforms (saved inside Presets).
+  StageLayoutMode _layoutMode = StageLayoutMode.floating;
+  double _splitRatio = 0.50;
   double _screenScale = 1.0;
   double _screenOffsetX = 0.0;
   double _screenOffsetY = 0.0;
   bool _screenCover = false;
+  int _screenQuarterTurns = 0;
+  int _camQuarterTurns = 0;
+  double _camPaneScale = 1.0;
+  double _camPaneOffsetX = 0.0;
+  double _camPaneOffsetY = 0.0;
+  bool _camPaneCover = true;
+  StageOrientationLock _orientationLock = StageOrientationLock.auto;
 
   FacecamShape _shape = FacecamShape.circle;
   double _borderWidth = 4;
@@ -119,6 +131,23 @@ class _StageScreenState extends State<StageScreen> {
     if (_micGainSettable) {
       await IosSystemBridge.setMicGain(_micGain);
     }
+    _applyOrientationLock();
+  }
+
+  void _applyOrientationLock() {
+    switch (_orientationLock) {
+      case StageOrientationLock.auto:
+        SystemChrome.setPreferredOrientations(const []);
+      case StageOrientationLock.portrait:
+        SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+      case StageOrientationLock.landscape:
+        SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+    }
   }
 
   Size _camFrameSize([double? scaleOverride]) {
@@ -161,6 +190,15 @@ class _StageScreenState extends State<StageScreen> {
       screenOffsetX: _screenOffsetX,
       screenOffsetY: _screenOffsetY,
       screenCover: _screenCover,
+      layoutMode: _layoutMode,
+      splitRatio: _splitRatio,
+      screenQuarterTurns: _screenQuarterTurns,
+      camQuarterTurns: _camQuarterTurns,
+      camPaneScale: _camPaneScale,
+      camPaneOffsetX: _camPaneOffsetX,
+      camPaneOffsetY: _camPaneOffsetY,
+      camPaneCover: _camPaneCover,
+      orientationLock: _orientationLock,
     );
   }
 
@@ -180,6 +218,15 @@ class _StageScreenState extends State<StageScreen> {
     _screenOffsetX = preset.screenOffsetX;
     _screenOffsetY = preset.screenOffsetY;
     _screenCover = preset.screenCover;
+    _layoutMode = preset.layoutMode;
+    _splitRatio = preset.splitRatio;
+    _screenQuarterTurns = preset.screenQuarterTurns;
+    _camQuarterTurns = preset.camQuarterTurns;
+    _camPaneScale = preset.camPaneScale;
+    _camPaneOffsetX = preset.camPaneOffsetX;
+    _camPaneOffsetY = preset.camPaneOffsetY;
+    _camPaneCover = preset.camPaneCover;
+    _orientationLock = preset.orientationLock;
     _facecam.configurePreferences(
       frontCamera: preset.frontCamera,
       mirrored: preset.mirrored,
@@ -192,6 +239,7 @@ class _StageScreenState extends State<StageScreen> {
       _activePresetId = preset.id;
       _applyPresetStateOnly(preset);
     });
+    _applyOrientationLock();
     if (_camOn && widget.enableLiveCamera) {
       await _facecam.switchCamera(toFront: preset.frontCamera);
     }
@@ -254,6 +302,7 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   void dispose() {
+    SystemChrome.setPreferredOrientations(const []);
     IosSystemBridge.stopMicMeter();
     IosSystemBridge.setWakelock(false);
     _client?.dispose();
@@ -438,7 +487,7 @@ class _StageScreenState extends State<StageScreen> {
                                   style: Theme.of(context).textTheme.titleMedium),
                               const SizedBox(height: 4),
                               Text(
-                                '${preset.shape.label} • SCR ${(preset.screenScale * 100).round()}% • ${preset.frontCamera ? "FRONT" : "BACK"} • VOL ${(preset.gameVolume * 100).round()}%',
+                                '${preset.layoutMode.shortTag} • ${preset.shape.label} • SCR ${(preset.screenScale * 100).round()}% (${preset.screenQuarterTurns * 90}°) • VOL ${(preset.gameVolume * 100).round()}%',
                                 style: BrutalTokens.mono.copyWith(fontSize: 10.5),
                               ),
                             ],
@@ -510,11 +559,139 @@ class _StageScreenState extends State<StageScreen> {
     );
   }
 
+  String _signedPct(double v) {
+    final pct = (v * 100).round();
+    return pct > 0 ? '+$pct%' : '$pct%';
+  }
+
+  Widget _buildLayoutControls(void Function(VoidCallback) update) {
+    final isSplit = _layoutMode != StageLayoutMode.floating;
+    final splitNorm =
+        ((_splitRatio - _minSplitRatio) / (_maxSplitRatio - _minSplitRatio))
+            .clamp(0.0, 1.0);
+    final firstPct = (_splitRatio * 100).round();
+    final secondPct = 100 - firstPct;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('LAYOUT KANVAS (SCREEN + WEBCAM)',
+            style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final mode in StageLayoutMode.values)
+              BrutalButton(
+                label: mode.label,
+                small: true,
+                variant: mode == _layoutMode
+                    ? BrutalVariant.primary
+                    : BrutalVariant.ghost,
+                onPressed: () => update(() => _layoutMode = mode),
+              ),
+          ],
+        ),
+        if (isSplit) ...[
+          const SizedBox(height: 12),
+          BrutalSlider(
+            label: 'RASIO SPLIT',
+            valueLabel: '$firstPct% / $secondPct%',
+            value: splitNorm,
+            color: BrutalColors.yellow,
+            onChanged: (v) => update(() {
+              _splitRatio =
+                  _minSplitRatio + v * (_maxSplitRatio - _minSplitRatio);
+            }),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final preset in <(String, double)>[
+                ('40 / 60', 0.40),
+                ('50 / 50', 0.50),
+                ('60 / 40', 0.60),
+              ])
+                BrutalButton(
+                  label: preset.$1,
+                  small: true,
+                  variant: (_splitRatio - preset.$2).abs() < 0.02
+                      ? BrutalVariant.mint
+                      : BrutalVariant.ghost,
+                  onPressed: () => update(() => _splitRatio = preset.$2),
+                ),
+              BrutalButton(
+                label: '⇅ TUKAR POSISI',
+                small: true,
+                variant: BrutalVariant.blue,
+                onPressed: () => update(() {
+                  _layoutMode = _layoutMode == StageLayoutMode.splitGameFirst
+                      ? StageLayoutMode.splitCamFirst
+                      : StageLayoutMode.splitGameFirst;
+                }),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRotationControls({
+    required String title,
+    required int quarterTurns,
+    required ValueChanged<int> onChanged,
+  }) {
+    final normalized = quarterTurns % 4;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
+            BrutalBadge(
+              label: '${normalized * 90}°',
+              color: normalized == 0
+                  ? BrutalColors.paperAlt
+                  : BrutalColors.yellow,
+              small: true,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (var turns = 0; turns < 4; turns++)
+              BrutalButton(
+                label: '${turns * 90}°',
+                small: true,
+                variant: normalized == turns
+                    ? BrutalVariant.primary
+                    : BrutalVariant.ghost,
+                onPressed: () => onChanged(turns),
+              ),
+            BrutalButton(
+              label: '↻ +90°',
+              small: true,
+              variant: BrutalVariant.blue,
+              onPressed: () => onChanged((normalized + 1) % 4),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   void _openScreenStudio() {
     showBrutalSheet<void>(
       context: context,
       scrim: false,
-      maxHeightFraction: 0.48,
+      maxHeightFraction: 0.52,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
           void update(VoidCallback fn) {
@@ -529,11 +706,6 @@ class _StageScreenState extends State<StageScreen> {
           final xNorm = ((_screenOffsetX + 1.0) / 2.0).clamp(0.0, 1.0);
           final yNorm = ((_screenOffsetY + 1.0) / 2.0).clamp(0.0, 1.0);
 
-          String signedPct(double v) {
-            final pct = (v * 100).round();
-            return pct > 0 ? '+$pct%' : '$pct%';
-          }
-
           return Padding(
             padding: const EdgeInsets.all(20),
             child: Column(
@@ -546,13 +718,47 @@ class _StageScreenState extends State<StageScreen> {
                         style: Theme.of(context).textTheme.titleLarge),
                     BrutalBadge(
                       label:
-                          '${(_screenScale * 100).round()}% • ${_screenCover ? "FILL" : "FIT"}',
+                          '${_layoutMode.shortTag} • ${(_screenScale * 100).round()}% • ${_screenQuarterTurns * 90}°',
                       color: BrutalColors.blue,
                       small: true,
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
+                _buildLayoutControls(update),
+                const SizedBox(height: 16),
+                _buildRotationControls(
+                  title: 'ROTASI SCREEN',
+                  quarterTurns: _screenQuarterTurns,
+                  onChanged: (turns) =>
+                      update(() => _screenQuarterTurns = turns),
+                ),
+                const SizedBox(height: 16),
+                Text('ORIENTASI LAYAR HP',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final lock in StageOrientationLock.values)
+                      BrutalButton(
+                        label: lock.label,
+                        small: true,
+                        variant: lock == _orientationLock
+                            ? BrutalVariant.primary
+                            : BrutalVariant.ghost,
+                        onPressed: () => update(() {
+                          _orientationLock = lock;
+                          _applyOrientationLock();
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text('PRESET CEPAT SCREEN',
+                    style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -578,6 +784,7 @@ class _StageScreenState extends State<StageScreen> {
                       small: true,
                       variant: BrutalVariant.blue,
                       onPressed: () => update(() {
+                        _layoutMode = StageLayoutMode.floating;
                         _screenScale = 1.0;
                         _screenOffsetX = 0.0;
                         _screenOffsetY = -0.42;
@@ -604,6 +811,7 @@ class _StageScreenState extends State<StageScreen> {
                         _screenOffsetX = 0.0;
                         _screenOffsetY = 0.0;
                         _screenCover = false;
+                        _screenQuarterTurns = 0;
                       }),
                     ),
                   ],
@@ -629,7 +837,7 @@ class _StageScreenState extends State<StageScreen> {
                 const SizedBox(height: 14),
                 BrutalSlider(
                   label: 'POSISI X (KIRI ↔ KANAN)',
-                  valueLabel: signedPct(_screenOffsetX),
+                  valueLabel: _signedPct(_screenOffsetX),
                   value: xNorm,
                   color: BrutalColors.yellow,
                   onChanged: (v) => update(() {
@@ -639,7 +847,7 @@ class _StageScreenState extends State<StageScreen> {
                 const SizedBox(height: 14),
                 BrutalSlider(
                   label: 'POSISI Y (ATAS ↔ BAWAH)',
-                  valueLabel: signedPct(_screenOffsetY),
+                  valueLabel: _signedPct(_screenOffsetY),
                   value: yNorm,
                   color: BrutalColors.mint,
                   onChanged: (v) => update(() {
@@ -665,7 +873,7 @@ class _StageScreenState extends State<StageScreen> {
     showBrutalSheet<void>(
       context: context,
       scrim: false,
-      maxHeightFraction: 0.50,
+      maxHeightFraction: 0.52,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
           void update(VoidCallback fn) {
@@ -674,6 +882,7 @@ class _StageScreenState extends State<StageScreen> {
             _persistLibrary();
           }
 
+          final isSplit = _layoutMode != StageLayoutMode.floating;
           final mq = MediaQuery.of(context);
           final viewport = mq.size;
           final frame = _camFrameSize();
@@ -685,6 +894,12 @@ class _StageScreenState extends State<StageScreen> {
           final camXNorm = (_camOffset.dx / maxX).clamp(0.0, 1.0);
           final camYNorm = (_camOffset.dy / maxY).clamp(0.0, 1.0);
           final topSafe = mq.padding.top + 56.0;
+
+          final paneScaleNorm = ((_camPaneScale - _minScreenScale) /
+                  (_maxScreenScale - _minScreenScale))
+              .clamp(0.0, 1.0);
+          final paneXNorm = ((_camPaneOffsetX + 1.0) / 2.0).clamp(0.0, 1.0);
+          final paneYNorm = ((_camPaneOffsetY + 1.0) / 2.0).clamp(0.0, 1.0);
 
           return Padding(
             padding: const EdgeInsets.all(20),
@@ -708,6 +923,8 @@ class _StageScreenState extends State<StageScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
+                _buildLayoutControls(update),
+                const SizedBox(height: 16),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -771,117 +988,180 @@ class _StageScreenState extends State<StageScreen> {
                     },
                   ),
                 ],
+                const SizedBox(height: 16),
+                _buildRotationControls(
+                  title: 'ROTASI WEBCAM',
+                  quarterTurns: _camQuarterTurns,
+                  onChanged: (turns) => update(() => _camQuarterTurns = turns),
+                ),
                 const SizedBox(height: 18),
-                Text('UKURAN & POSISI WEBCAM',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 10),
-                BrutalSlider(
-                  label: 'WEBCAM SIZE',
-                  valueLabel: '${(_camScale * 100).round()}%',
-                  value: camScaleNorm,
-                  color: BrutalColors.yellow,
-                  onChanged: (value) {
-                    final nextScale =
-                        _minCamScale + value * (_maxCamScale - _minCamScale);
-                    update(() {
-                      _camScale = nextScale;
-                      _camOffset =
-                          _clampCamOffset(_camOffset, viewport, nextScale);
-                    });
-                  },
-                ),
-                const SizedBox(height: 12),
-                BrutalSlider(
-                  label: 'POSISI X (KIRI ↔ KANAN)',
-                  valueLabel: '${(camXNorm * 100).round()}%',
-                  value: camXNorm,
-                  color: BrutalColors.blue,
-                  onChanged: (value) => update(() {
-                    _camOffset = _clampCamOffset(
-                      Offset(value * maxX, _camOffset.dy),
-                      viewport,
-                    );
-                  }),
-                ),
-                const SizedBox(height: 12),
-                BrutalSlider(
-                  label: 'POSISI Y (ATAS ↔ BAWAH)',
-                  valueLabel: '${(camYNorm * 100).round()}%',
-                  value: camYNorm,
-                  color: BrutalColors.mint,
-                  onChanged: (value) => update(() {
-                    _camOffset = _clampCamOffset(
-                      Offset(_camOffset.dx, value * maxY),
-                      viewport,
-                    );
-                  }),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    BrutalButton(
-                      label: '↖ KIRI ATAS',
-                      small: true,
-                      variant: BrutalVariant.ghost,
-                      onPressed: () => update(() {
+                if (isSplit) ...[
+                  Text('UKURAN & POSISI WEBCAM (SPLIT)',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  BrutalToggle(
+                    value: _camPaneCover,
+                    offLabel: 'FIT (UTUH)',
+                    onLabel: 'FILL (PENUH)',
+                    onChanged: (value) => update(() => _camPaneCover = value),
+                  ),
+                  const SizedBox(height: 14),
+                  BrutalSlider(
+                    label: 'WEBCAM ZOOM',
+                    valueLabel: '${(_camPaneScale * 100).round()}%',
+                    value: paneScaleNorm,
+                    color: BrutalColors.yellow,
+                    onChanged: (v) => update(() {
+                      _camPaneScale = _minScreenScale +
+                          v * (_maxScreenScale - _minScreenScale);
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  BrutalSlider(
+                    label: 'POSISI X (KIRI ↔ KANAN)',
+                    valueLabel: _signedPct(_camPaneOffsetX),
+                    value: paneXNorm,
+                    color: BrutalColors.blue,
+                    onChanged: (v) => update(() {
+                      _camPaneOffsetX = (v * 2.0) - 1.0;
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  BrutalSlider(
+                    label: 'POSISI Y (ATAS ↔ BAWAH)',
+                    valueLabel: _signedPct(_camPaneOffsetY),
+                    value: paneYNorm,
+                    color: BrutalColors.mint,
+                    onChanged: (v) => update(() {
+                      _camPaneOffsetY = (v * 2.0) - 1.0;
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  BrutalButton(
+                    label: 'RESET POSISI & ROTASI WEBCAM',
+                    small: true,
+                    variant: BrutalVariant.danger,
+                    onPressed: () => update(() {
+                      _camPaneScale = 1.0;
+                      _camPaneOffsetX = 0.0;
+                      _camPaneOffsetY = 0.0;
+                      _camPaneCover = true;
+                      _camQuarterTurns = 0;
+                    }),
+                  ),
+                ] else ...[
+                  Text('UKURAN & POSISI WEBCAM',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  BrutalSlider(
+                    label: 'WEBCAM SIZE',
+                    valueLabel: '${(_camScale * 100).round()}%',
+                    value: camScaleNorm,
+                    color: BrutalColors.yellow,
+                    onChanged: (value) {
+                      final nextScale =
+                          _minCamScale + value * (_maxCamScale - _minCamScale);
+                      update(() {
+                        _camScale = nextScale;
                         _camOffset =
-                            _clampCamOffset(Offset(14, topSafe), viewport);
-                      }),
-                    ),
-                    BrutalButton(
-                      label: '↗ KANAN ATAS',
-                      small: true,
-                      variant: BrutalVariant.ghost,
-                      onPressed: () => update(() {
-                        _camOffset = _clampCamOffset(
-                            Offset(maxX - 14, topSafe), viewport);
-                      }),
-                    ),
-                    BrutalButton(
-                      label: '↙ KIRI BAWAH',
-                      small: true,
-                      variant: BrutalVariant.ghost,
-                      onPressed: () => update(() {
-                        _camOffset = _clampCamOffset(
-                            Offset(14, maxY - 24), viewport);
-                      }),
-                    ),
-                    BrutalButton(
-                      label: '↘ KANAN BAWAH',
-                      small: true,
-                      variant: BrutalVariant.ghost,
-                      onPressed: () => update(() {
-                        _camOffset = _clampCamOffset(
-                            Offset(maxX - 14, maxY - 24), viewport);
-                      }),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Text('SHAPE', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final shape in FacecamShape.values)
+                            _clampCamOffset(_camOffset, viewport, nextScale);
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  BrutalSlider(
+                    label: 'POSISI X (KIRI ↔ KANAN)',
+                    valueLabel: '${(camXNorm * 100).round()}%',
+                    value: camXNorm,
+                    color: BrutalColors.blue,
+                    onChanged: (value) => update(() {
+                      _camOffset = _clampCamOffset(
+                        Offset(value * maxX, _camOffset.dy),
+                        viewport,
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  BrutalSlider(
+                    label: 'POSISI Y (ATAS ↔ BAWAH)',
+                    valueLabel: '${(camYNorm * 100).round()}%',
+                    value: camYNorm,
+                    color: BrutalColors.mint,
+                    onChanged: (value) => update(() {
+                      _camOffset = _clampCamOffset(
+                        Offset(_camOffset.dx, value * maxY),
+                        viewport,
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
                       BrutalButton(
-                        label: shape.label,
+                        label: '↖ KIRI ATAS',
                         small: true,
-                        variant: shape == _shape
-                            ? BrutalVariant.primary
-                            : BrutalVariant.ghost,
+                        variant: BrutalVariant.ghost,
                         onPressed: () => update(() {
-                          _shape = shape;
-                          _camOffset = _clampCamOffset(_camOffset, viewport);
+                          _camOffset =
+                              _clampCamOffset(Offset(14, topSafe), viewport);
                         }),
                       ),
-                  ],
-                ),
+                      BrutalButton(
+                        label: '↗ KANAN ATAS',
+                        small: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: () => update(() {
+                          _camOffset = _clampCamOffset(
+                              Offset(maxX - 14, topSafe), viewport);
+                        }),
+                      ),
+                      BrutalButton(
+                        label: '↙ KIRI BAWAH',
+                        small: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: () => update(() {
+                          _camOffset = _clampCamOffset(
+                              Offset(14, maxY - 24), viewport);
+                        }),
+                      ),
+                      BrutalButton(
+                        label: '↘ KANAN BAWAH',
+                        small: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: () => update(() {
+                          _camOffset = _clampCamOffset(
+                              Offset(maxX - 14, maxY - 24), viewport);
+                        }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Text('SHAPE', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final shape in FacecamShape.values)
+                        BrutalButton(
+                          label: shape.label,
+                          small: true,
+                          variant: shape == _shape
+                              ? BrutalVariant.primary
+                              : BrutalVariant.ghost,
+                          onPressed: () => update(() {
+                            _shape = shape;
+                            _camOffset = _clampCamOffset(_camOffset, viewport);
+                          }),
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 18),
-                Text('BORDER', style: Theme.of(context).textTheme.titleMedium),
+                Text(isSplit ? 'GARIS PEMISAH (DIVIDER)' : 'BORDER',
+                    style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -926,30 +1206,32 @@ class _StageScreenState extends State<StageScreen> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 18),
-                Text('HARD SHADOW', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final entry in <(String, Color?)>[
-                      ('NONE', null),
-                      ('YELLOW', BrutalColors.yellow),
-                      ('PINK', BrutalColors.magenta),
-                      ('MINT', BrutalColors.mint),
-                      ('BLACK', BrutalColors.ink),
-                    ])
-                      BrutalButton(
-                        label: entry.$1,
-                        small: true,
-                        variant: _shadowColor == entry.$2
-                            ? BrutalVariant.primary
-                            : BrutalVariant.ghost,
-                        onPressed: () => update(() => _shadowColor = entry.$2),
-                      ),
-                  ],
-                ),
+                if (!isSplit) ...[
+                  const SizedBox(height: 18),
+                  Text('HARD SHADOW', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final entry in <(String, Color?)>[
+                        ('NONE', null),
+                        ('YELLOW', BrutalColors.yellow),
+                        ('PINK', BrutalColors.magenta),
+                        ('MINT', BrutalColors.mint),
+                        ('BLACK', BrutalColors.ink),
+                      ])
+                        BrutalButton(
+                          label: entry.$1,
+                          small: true,
+                          variant: _shadowColor == entry.$2
+                              ? BrutalVariant.primary
+                              : BrutalVariant.ghost,
+                          onPressed: () => update(() => _shadowColor = entry.$2),
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 18),
                 BrutalToggle(
                   value: _safeArea,
@@ -1191,10 +1473,266 @@ class _StageScreenState extends State<StageScreen> {
     );
   }
 
+  Widget _buildScreenPane(bool hasLiveVideo) {
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tx = _screenOffsetX * constraints.maxWidth * 0.5;
+          final ty = _screenOffsetY * constraints.maxHeight * 0.5;
+
+          final Widget screenContent = hasLiveVideo
+              ? RTCVideoView(
+                  _client!.renderer,
+                  objectFit: _screenCover
+                      ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                      : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                )
+              : Center(
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF17171C),
+                        border: Border.all(
+                          color: BrutalColors.yellow.withValues(alpha: 0.7),
+                          width: 2,
+                        ),
+                      ),
+                      child: Center(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _hasHost ? Icons.cast_connected : Icons.videocam,
+                                size: 40,
+                                color:
+                                    BrutalColors.yellow.withValues(alpha: 0.8),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _hasHost
+                                    ? _statusText
+                                    : 'FACECAM STUDIO PREVIEW',
+                                style: BrutalTokens.display.copyWith(
+                                  color: BrutalColors.white,
+                                  fontSize: 16,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _connectionError ??
+                                    (_hasHost
+                                        ? 'Menunggu stream H.264 + Opus dari ${widget.hostName ?? widget.hostIp}...'
+                                        : 'Atur SCREEN, CAM STUDIO, AUDIO & simpan ke PRESETS.'),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(
+                                      color: BrutalColors.white
+                                          .withValues(alpha: 0.75),
+                                      fontSize: 11.5,
+                                    ),
+                                textAlign: TextAlign.center,
+                              ),
+                              if (_connectionError != null && _hasHost) ...[
+                                const SizedBox(height: 10),
+                                BrutalButton(
+                                  label: 'RETRY CONNECT',
+                                  small: true,
+                                  onPressed: _connect,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+
+          return ClipRect(
+            child: Container(
+              color: BrutalColors.stage,
+              child: GestureDetector(
+                onTap: _remoteMode
+                    ? () => _hint('REMOTE CLICK: FASE 2')
+                    : null,
+                child: Transform.translate(
+                  offset: Offset(tx, ty),
+                  child: Transform.scale(
+                    scale: _screenScale,
+                    alignment: Alignment.center,
+                    child: RotatedBox(
+                      quarterTurns: _screenQuarterTurns,
+                      child: screenContent,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildWebcamSplitPane() {
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tx = _camPaneOffsetX * constraints.maxWidth * 0.5;
+          final ty = _camPaneOffsetY * constraints.maxHeight * 0.5;
+
+          Widget camContent;
+          if (_camOn && _facecam.isActive) {
+            camContent = RTCVideoView(
+              _facecam.renderer,
+              mirror: _facecam.isMirrored,
+              objectFit: _camPaneCover
+                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+            );
+          } else if (_cleanMode && !_camOn) {
+            camContent = const ColoredBox(color: BrutalColors.stage);
+          } else {
+            camContent = GestureDetector(
+              onTap: !_camOn ? _toggleCamera : null,
+              child: Container(
+                color: const Color(0xFF14141A),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.all(12),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _camOn ? Icons.videocam : Icons.videocam_off,
+                        size: 36,
+                        color: _camOn
+                            ? BrutalColors.mint
+                            : BrutalColors.yellow.withValues(alpha: 0.75),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _camOn
+                            ? 'WEBCAM SPLIT ACTIVE'
+                            : 'WEBCAM SPLIT PANE (OFF)',
+                        style: BrutalTokens.mono.copyWith(
+                          color: BrutalColors.white,
+                          fontSize: 12,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      if (!_camOn && !_cleanMode) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Tap di sini atau tombol CAM ON untuk menyalakan kamera',
+                          style:
+                              Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    color: BrutalColors.white
+                                        .withValues(alpha: 0.65),
+                                    fontSize: 11,
+                                  ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return ClipRect(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(
+                  color: const Color(0xFF101014),
+                  child: Transform.translate(
+                    offset: Offset(tx, ty),
+                    child: Transform.scale(
+                      scale: _camPaneScale,
+                      alignment: Alignment.center,
+                      child: RotatedBox(
+                        quarterTurns: _camQuarterTurns,
+                        child: camContent,
+                      ),
+                    ),
+                  ),
+                ),
+                if (_camOn && _showLiveTag)
+                  Positioned(
+                    left: 12,
+                    bottom: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: BrutalColors.magenta,
+                        border: Border.all(color: BrutalColors.ink, width: 2),
+                        borderRadius:
+                            const BorderRadius.all(BrutalTokens.radiusBadge),
+                      ),
+                      child: Text(
+                        '● LIVE',
+                        style: BrutalTokens.mono.copyWith(
+                          color: BrutalColors.white,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSplitStage(bool hasLiveVideo) {
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isLandscape = constraints.maxWidth > constraints.maxHeight;
+          final firstFlex = (_splitRatio * 100).round().clamp(25, 75);
+          final secondFlex = (100 - firstFlex).clamp(25, 75);
+          final firstPane = _layoutMode == StageLayoutMode.splitGameFirst
+              ? _buildScreenPane(hasLiveVideo)
+              : _buildWebcamSplitPane();
+          final secondPane = _layoutMode == StageLayoutMode.splitGameFirst
+              ? _buildWebcamSplitPane()
+              : _buildScreenPane(hasLiveVideo);
+          final dividerSize = _borderWidth.clamp(0.0, 6.0);
+          final divider = dividerSize > 0
+              ? Container(
+                  width: isLandscape ? dividerSize : double.infinity,
+                  height: isLandscape ? double.infinity : dividerSize,
+                  color: _borderColor,
+                )
+              : const SizedBox.shrink();
+
+          final children = <Widget>[
+            Expanded(flex: firstFlex, child: firstPane),
+            divider,
+            Expanded(flex: secondFlex, child: secondPane),
+          ];
+          return isLandscape ? Row(children: children) : Column(children: children);
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = _liveTelemetry ?? widget.telemetry;
     final hasLiveVideo = _client != null && _client!.hasStream;
+    final isSplit = _layoutMode != StageLayoutMode.floating;
 
     return Scaffold(
       backgroundColor: BrutalColors.stage,
@@ -1210,153 +1748,54 @@ class _StageScreenState extends State<StageScreen> {
             _activePointers = (_activePointers - 1).clamp(0, 10),
         child: Stack(
           children: [
-            // Layer 1: Laptop Video Stream (isolated RepaintBoundary + adjustable zoom/position)
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final tx = _screenOffsetX * constraints.maxWidth * 0.5;
-                    final ty = _screenOffsetY * constraints.maxHeight * 0.5;
-
-                    final Widget screenContent = hasLiveVideo
-                        ? RTCVideoView(
-                            _client!.renderer,
-                            objectFit: _screenCover
-                                ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                                : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                          )
-                        : Center(
-                            child: AspectRatio(
-                              aspectRatio: 16 / 9,
-                              child: Container(
-                                margin:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF17171C),
-                                  border: Border.all(
-                                    color: BrutalColors.yellow
-                                        .withValues(alpha: 0.7),
-                                    width: 2,
-                                  ),
+            // Layer 1 & 2: Either full-canvas Split Layout OR Screen + Floating Facecam
+            if (isSplit)
+              _buildSplitStage(hasLiveVideo)
+            else ...[
+              Positioned.fill(child: _buildScreenPane(hasLiveVideo)),
+              if (_camOn)
+                Positioned(
+                  left: _camOffset.dx,
+                  top: _camOffset.dy,
+                  child: RepaintBoundary(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onScaleStart: (_) => _scaleAtGestureStart = _camScale,
+                      onScaleUpdate: (details) => setState(() {
+                        final viewport = MediaQuery.of(context).size;
+                        final nextScale = (_scaleAtGestureStart * details.scale)
+                            .clamp(_minCamScale, _maxCamScale);
+                        _camScale = nextScale;
+                        _camOffset = _clampCamOffset(
+                          _camOffset + details.focalPointDelta,
+                          viewport,
+                          nextScale,
+                        );
+                      }),
+                      onScaleEnd: (_) => _persistLibrary(),
+                      child: FacecamFrame(
+                        shape: _shape,
+                        size: _baseCamSize * _camScale,
+                        borderWidth: _borderWidth,
+                        borderColor: _borderColor,
+                        shadowColor: _shadowColor,
+                        tagLabel: _showLiveTag ? '● LIVE' : null,
+                        child: _facecam.isActive
+                            ? RotatedBox(
+                                quarterTurns: _camQuarterTurns,
+                                child: RTCVideoView(
+                                  _facecam.renderer,
+                                  mirror: _facecam.isMirrored,
+                                  objectFit: RTCVideoViewObjectFit
+                                      .RTCVideoViewObjectFitCover,
                                 ),
-                                child: Center(
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          _hasHost
-                                              ? Icons.cast_connected
-                                              : Icons.videocam,
-                                          size: 44,
-                                          color: BrutalColors.yellow
-                                              .withValues(alpha: 0.8),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          _hasHost
-                                              ? _statusText
-                                              : 'FACECAM STUDIO PREVIEW',
-                                          style: BrutalTokens.display.copyWith(
-                                            color: BrutalColors.white,
-                                            fontSize: 17,
-                                          ),
-                                          textAlign: TextAlign.center,
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          _connectionError ??
-                                              (_hasHost
-                                                  ? 'Menunggu stream H.264 + Opus dari ${widget.hostName ?? widget.hostIp}...'
-                                                  : 'Atur SCREEN, CAM STUDIO, AUDIO & simpan ke PRESETS.'),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodyMedium
-                                              ?.copyWith(
-                                                color: BrutalColors.white
-                                                    .withValues(alpha: 0.75),
-                                                fontSize: 12,
-                                              ),
-                                          textAlign: TextAlign.center,
-                                        ),
-                                        if (_connectionError != null &&
-                                            _hasHost) ...[
-                                          const SizedBox(height: 12),
-                                          BrutalButton(
-                                            label: 'RETRY CONNECT',
-                                            small: true,
-                                            onPressed: _connect,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-
-                    return ClipRect(
-                      child: GestureDetector(
-                        onTap: _remoteMode
-                            ? () => _hint('REMOTE CLICK: FASE 2')
+                              )
                             : null,
-                        child: Transform.translate(
-                          offset: Offset(tx, ty),
-                          child: Transform.scale(
-                            scale: _screenScale,
-                            alignment: Alignment.center,
-                            child: screenContent,
-                          ),
-                        ),
                       ),
-                    );
-                  },
-                ),
-              ),
-            ),
-
-            // Layer 2: Live iPhone Facecam Overlay (isolated RepaintBoundary; OFF by default)
-            if (_camOn)
-              Positioned(
-                left: _camOffset.dx,
-                top: _camOffset.dy,
-                child: RepaintBoundary(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onScaleStart: (_) => _scaleAtGestureStart = _camScale,
-                    onScaleUpdate: (details) => setState(() {
-                      final viewport = MediaQuery.of(context).size;
-                      final nextScale = (_scaleAtGestureStart * details.scale)
-                          .clamp(_minCamScale, _maxCamScale);
-                      _camScale = nextScale;
-                      _camOffset = _clampCamOffset(
-                        _camOffset + details.focalPointDelta,
-                        viewport,
-                        nextScale,
-                      );
-                    }),
-                    onScaleEnd: (_) => _persistLibrary(),
-                    child: FacecamFrame(
-                      shape: _shape,
-                      size: _baseCamSize * _camScale,
-                      borderWidth: _borderWidth,
-                      borderColor: _borderColor,
-                      shadowColor: _shadowColor,
-                      tagLabel: _showLiveTag ? '● LIVE' : null,
-                      child: _facecam.isActive
-                          ? RTCVideoView(
-                              _facecam.renderer,
-                              mirror: _facecam.isMirrored,
-                              objectFit:
-                                  RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                            )
-                          : null,
                     ),
                   ),
                 ),
-              ),
+            ],
 
             // Layer 3: TikTok Live Safe-Area Guide (NEVER shown in Clean Feed Mode)
             if (!_cleanMode && _safeArea)

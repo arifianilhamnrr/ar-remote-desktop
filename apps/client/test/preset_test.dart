@@ -17,7 +17,8 @@ void main() {
 
     final store = StudioPresetStore(overrideDir: tmp);
     final initial = await store.load();
-    expect(initial.presets.length, 2);
+    expect(initial.presets.length, 3);
+    expect(initial.presets.first.layoutMode, StageLayoutMode.splitGameFirst);
     expect(initial.lastUsed, isNull);
 
     final custom = StudioPreset(
@@ -39,6 +40,15 @@ void main() {
       screenOffsetX: -0.2,
       screenOffsetY: -0.42,
       screenCover: true,
+      layoutMode: StageLayoutMode.splitCamFirst,
+      splitRatio: 0.62,
+      screenQuarterTurns: 1,
+      camQuarterTurns: 3,
+      camPaneScale: 1.25,
+      camPaneOffsetX: 0.15,
+      camPaneOffsetY: -0.1,
+      camPaneCover: false,
+      orientationLock: StageOrientationLock.portrait,
     );
     await store.save(StudioPresetLibrary(
       presets: [...initial.presets, custom],
@@ -46,7 +56,7 @@ void main() {
     ));
 
     final reloaded = await store.load();
-    expect(reloaded.presets.length, 3);
+    expect(reloaded.presets.length, 4);
     final loaded = reloaded.presets.last;
     expect(loaded.name, 'MLBB');
     expect(loaded.shape, FacecamShape.hexagon);
@@ -59,7 +69,17 @@ void main() {
     expect(loaded.screenOffsetX, closeTo(-0.2, 0.001));
     expect(loaded.screenOffsetY, closeTo(-0.42, 0.001));
     expect(loaded.screenCover, isTrue);
+    expect(loaded.layoutMode, StageLayoutMode.splitCamFirst);
+    expect(loaded.splitRatio, closeTo(0.62, 0.001));
+    expect(loaded.screenQuarterTurns, 1);
+    expect(loaded.camQuarterTurns, 3);
+    expect(loaded.camPaneScale, closeTo(1.25, 0.001));
+    expect(loaded.camPaneOffsetX, closeTo(0.15, 0.001));
+    expect(loaded.camPaneOffsetY, closeTo(-0.1, 0.001));
+    expect(loaded.camPaneCover, isFalse);
+    expect(loaded.orientationLock, StageOrientationLock.portrait);
     expect(reloaded.lastUsed?.name, 'MLBB');
     expect(reloaded.lastUsed?.screenOffsetY, closeTo(-0.42, 0.001));
+    expect(reloaded.lastUsed?.layoutMode, StageLayoutMode.splitCamFirst);
   });
 }

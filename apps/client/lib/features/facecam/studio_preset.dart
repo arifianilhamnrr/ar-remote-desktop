@@ -6,7 +6,44 @@ import '../../core/ios_system_bridge.dart';
 import '../../theme/brutal_tokens.dart';
 import 'facecam_shapes.dart';
 
-/// Saved Facecam, Screen Mirror viewport & Audio studio configuration (`F-22`).
+/// Canvas layout mode combining Screen Mirror and iPhone Webcam (`F-20`).
+enum StageLayoutMode {
+  floating,
+  splitGameFirst,
+  splitCamFirst,
+}
+
+extension StageLayoutModeLabel on StageLayoutMode {
+  String get label => switch (this) {
+        StageLayoutMode.floating => 'FLOATING',
+        StageLayoutMode.splitGameFirst => 'GAME ATAS',
+        StageLayoutMode.splitCamFirst => 'CAM ATAS',
+      };
+
+  String get shortTag => switch (this) {
+        StageLayoutMode.floating => 'FLOAT',
+        StageLayoutMode.splitGameFirst => 'SPLIT↓',
+        StageLayoutMode.splitCamFirst => 'SPLIT↑',
+      };
+}
+
+/// Device screen orientation lock for Live Stage.
+enum StageOrientationLock {
+  auto,
+  portrait,
+  landscape,
+}
+
+extension StageOrientationLockLabel on StageOrientationLock {
+  String get label => switch (this) {
+        StageOrientationLock.auto => 'AUTO',
+        StageOrientationLock.portrait => 'PORTRAIT',
+        StageOrientationLock.landscape => 'LANDSCAPE',
+      };
+}
+
+/// Saved Facecam, Split Layout, Rotation, Screen Mirror viewport & Audio
+/// studio configuration (`F-20`, `F-22`).
 class StudioPreset {
   const StudioPreset({
     required this.id,
@@ -30,6 +67,15 @@ class StudioPreset {
     this.screenOffsetX = 0.0,
     this.screenOffsetY = 0.0,
     this.screenCover = false,
+    this.layoutMode = StageLayoutMode.floating,
+    this.splitRatio = 0.50,
+    this.screenQuarterTurns = 0,
+    this.camQuarterTurns = 0,
+    this.camPaneScale = 1.0,
+    this.camPaneOffsetX = 0.0,
+    this.camPaneOffsetY = 0.0,
+    this.camPaneCover = true,
+    this.orientationLock = StageOrientationLock.auto,
   });
 
   final String id;
@@ -57,6 +103,24 @@ class StudioPreset {
   final double screenOffsetY;
   /// `false` = FIT (contain), `true` = FILL (cover).
   final bool screenCover;
+  /// Floating overlay vs Split-Screen (Game Top / Cam Bottom or Cam Top / Game Bottom).
+  final StageLayoutMode layoutMode;
+  /// Split pane ratio for the top/left pane (`0.25 .. 0.75`).
+  final double splitRatio;
+  /// Screen mirror rotation in 90-degree increments (`0..3` -> `0°/90°/180°/270°`).
+  final int screenQuarterTurns;
+  /// Webcam rotation in 90-degree increments (`0..3` -> `0°/90°/180°/270°`).
+  final int camQuarterTurns;
+  /// Webcam zoom when docked in split-screen mode (`0.40 .. 2.50`).
+  final double camPaneScale;
+  /// Normalized webcam horizontal pan in split-screen mode (`-1.0 .. 1.0`).
+  final double camPaneOffsetX;
+  /// Normalized webcam vertical pan in split-screen mode (`-1.0 .. 1.0`).
+  final double camPaneOffsetY;
+  /// `true` = FILL (cover), `false` = FIT (contain) in split-screen mode.
+  final bool camPaneCover;
+  /// Screen orientation lock (`auto`, `portrait`, `landscape`).
+  final StageOrientationLock orientationLock;
 
   Offset get offset => Offset(offsetX, offsetY);
   Color get borderColor => Color(borderColorValue);
@@ -86,6 +150,15 @@ class StudioPreset {
     double? screenOffsetX,
     double? screenOffsetY,
     bool? screenCover,
+    StageLayoutMode? layoutMode,
+    double? splitRatio,
+    int? screenQuarterTurns,
+    int? camQuarterTurns,
+    double? camPaneScale,
+    double? camPaneOffsetX,
+    double? camPaneOffsetY,
+    bool? camPaneCover,
+    StageOrientationLock? orientationLock,
   }) {
     return StudioPreset(
       id: id ?? this.id,
@@ -110,6 +183,15 @@ class StudioPreset {
       screenOffsetX: screenOffsetX ?? this.screenOffsetX,
       screenOffsetY: screenOffsetY ?? this.screenOffsetY,
       screenCover: screenCover ?? this.screenCover,
+      layoutMode: layoutMode ?? this.layoutMode,
+      splitRatio: splitRatio ?? this.splitRatio,
+      screenQuarterTurns: screenQuarterTurns ?? this.screenQuarterTurns,
+      camQuarterTurns: camQuarterTurns ?? this.camQuarterTurns,
+      camPaneScale: camPaneScale ?? this.camPaneScale,
+      camPaneOffsetX: camPaneOffsetX ?? this.camPaneOffsetX,
+      camPaneOffsetY: camPaneOffsetY ?? this.camPaneOffsetY,
+      camPaneCover: camPaneCover ?? this.camPaneCover,
+      orientationLock: orientationLock ?? this.orientationLock,
     );
   }
 
@@ -135,6 +217,15 @@ class StudioPreset {
         'screenOffsetX': screenOffsetX,
         'screenOffsetY': screenOffsetY,
         'screenCover': screenCover,
+        'layoutMode': layoutMode.name,
+        'splitRatio': splitRatio,
+        'screenQuarterTurns': screenQuarterTurns,
+        'camQuarterTurns': camQuarterTurns,
+        'camPaneScale': camPaneScale,
+        'camPaneOffsetX': camPaneOffsetX,
+        'camPaneOffsetY': camPaneOffsetY,
+        'camPaneCover': camPaneCover,
+        'orientationLock': orientationLock.name,
       };
 
   static StudioPreset fromJson(Map<String, dynamic> json) {
@@ -142,6 +233,16 @@ class StudioPreset {
     final shape = FacecamShape.values.firstWhere(
       (s) => s.name == shapeName,
       orElse: () => FacecamShape.circle,
+    );
+    final layoutName = json['layoutMode'] as String?;
+    final layoutMode = StageLayoutMode.values.firstWhere(
+      (m) => m.name == layoutName,
+      orElse: () => StageLayoutMode.floating,
+    );
+    final orientationName = json['orientationLock'] as String?;
+    final orientationLock = StageOrientationLock.values.firstWhere(
+      (o) => o.name == orientationName,
+      orElse: () => StageOrientationLock.auto,
     );
     return StudioPreset(
       id: '${json['id'] ?? 'preset'}',
@@ -166,6 +267,15 @@ class StudioPreset {
       screenOffsetX: ((json['screenOffsetX'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
       screenOffsetY: ((json['screenOffsetY'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
       screenCover: (json['screenCover'] as bool?) ?? false,
+      layoutMode: layoutMode,
+      splitRatio: ((json['splitRatio'] as num?)?.toDouble() ?? 0.50).clamp(0.25, 0.75),
+      screenQuarterTurns: ((json['screenQuarterTurns'] as num?)?.toInt() ?? 0) % 4,
+      camQuarterTurns: ((json['camQuarterTurns'] as num?)?.toInt() ?? 0) % 4,
+      camPaneScale: ((json['camPaneScale'] as num?)?.toDouble() ?? 1.0).clamp(0.40, 2.50),
+      camPaneOffsetX: ((json['camPaneOffsetX'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
+      camPaneOffsetY: ((json['camPaneOffsetY'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
+      camPaneCover: (json['camPaneCover'] as bool?) ?? true,
+      orientationLock: orientationLock,
     );
   }
 }
@@ -188,6 +298,21 @@ class StudioPresetStore {
 
   static List<StudioPreset> starterPresets() => <StudioPreset>[
         StudioPreset(
+          id: 'starter-tiktok-split',
+          name: 'TIKTOK SPLIT 50/50',
+          shape: FacecamShape.brutalSquare,
+          borderWidth: 4,
+          borderColorValue: BrutalColors.yellow.toARGB32(),
+          shadowColorValue: null,
+          showLiveTag: true,
+          layoutMode: StageLayoutMode.splitGameFirst,
+          splitRatio: 0.48,
+          screenScale: 1.0,
+          screenCover: false,
+          camPaneScale: 1.0,
+          camPaneCover: true,
+        ),
+        StudioPreset(
           id: 'starter-tiktok-portrait',
           name: 'TIKTOK TOP + CIRCLE',
           shape: FacecamShape.circle,
@@ -202,6 +327,7 @@ class StudioPresetStore {
           screenOffsetX: 0.0,
           screenOffsetY: -0.35,
           screenCover: false,
+          layoutMode: StageLayoutMode.floating,
         ),
         StudioPreset(
           id: 'starter-brutal-card',
@@ -218,6 +344,7 @@ class StudioPresetStore {
           screenOffsetX: 0.0,
           screenOffsetY: 0.0,
           screenCover: false,
+          layoutMode: StageLayoutMode.floating,
         ),
       ];
 
