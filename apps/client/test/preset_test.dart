@@ -49,6 +49,13 @@ void main() {
       camPaneOffsetY: -0.1,
       camPaneCover: false,
       orientationLock: StageOrientationLock.portrait,
+      bgMode: FacecamBgMode.transparent,
+      chatUrl: 'https://tikfinity.zerody.one/widget/chat?cid=99',
+      chatShowInClean: true,
+      chatWidthFrac: 0.80,
+      chatHeightFrac: 0.35,
+      chatPosX: 0.12,
+      chatPosY: 0.55,
     );
     await store.save(StudioPresetLibrary(
       presets: [...initial.presets, custom],
@@ -78,6 +85,13 @@ void main() {
     expect(loaded.camPaneOffsetY, closeTo(-0.1, 0.001));
     expect(loaded.camPaneCover, isFalse);
     expect(loaded.orientationLock, StageOrientationLock.portrait);
+    expect(loaded.bgMode, FacecamBgMode.transparent);
+    expect(loaded.chatUrl, 'https://tikfinity.zerody.one/widget/chat?cid=99');
+    expect(loaded.chatShowInClean, isTrue);
+    expect(loaded.chatWidthFrac, closeTo(0.80, 0.001));
+    expect(loaded.chatHeightFrac, closeTo(0.35, 0.001));
+    expect(loaded.chatPosX, closeTo(0.12, 0.001));
+    expect(loaded.chatPosY, closeTo(0.55, 0.001));
     expect(reloaded.lastUsed?.name, 'MLBB');
     expect(reloaded.lastUsed?.screenOffsetY, closeTo(-0.42, 0.001));
     expect(reloaded.lastUsed?.layoutMode, StageLayoutMode.splitCamFirst);

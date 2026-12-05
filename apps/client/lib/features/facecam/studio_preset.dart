@@ -76,6 +76,13 @@ class StudioPreset {
     this.camPaneOffsetY = 0.0,
     this.camPaneCover = true,
     this.orientationLock = StageOrientationLock.auto,
+    this.bgMode = FacecamBgMode.off,
+    this.chatUrl = '',
+    this.chatShowInClean = false,
+    this.chatWidthFrac = 0.72,
+    this.chatHeightFrac = 0.28,
+    this.chatPosX = 0.04,
+    this.chatPosY = 0.62,
   });
 
   final String id;
@@ -121,6 +128,20 @@ class StudioPreset {
   final bool camPaneCover;
   /// Screen orientation lock (`auto`, `portrait`, `landscape`).
   final StageOrientationLock orientationLock;
+  /// On-device Apple Vision background removal / replacement mode.
+  final FacecamBgMode bgMode;
+  /// Last saved Live Chat / Widget URL.
+  final String chatUrl;
+  /// Whether the Live Chat overlay remains visible in Clean Feed Mode.
+  final bool chatShowInClean;
+  /// Live Chat overlay width fraction (`0.40 .. 0.96`).
+  final double chatWidthFrac;
+  /// Live Chat overlay height fraction (`0.16 .. 0.60`).
+  final double chatHeightFrac;
+  /// Live Chat normalized X position (`0.0 .. 1.0`).
+  final double chatPosX;
+  /// Live Chat normalized Y position (`0.0 .. 1.0`).
+  final double chatPosY;
 
   Offset get offset => Offset(offsetX, offsetY);
   Color get borderColor => Color(borderColorValue);
@@ -159,6 +180,13 @@ class StudioPreset {
     double? camPaneOffsetY,
     bool? camPaneCover,
     StageOrientationLock? orientationLock,
+    FacecamBgMode? bgMode,
+    String? chatUrl,
+    bool? chatShowInClean,
+    double? chatWidthFrac,
+    double? chatHeightFrac,
+    double? chatPosX,
+    double? chatPosY,
   }) {
     return StudioPreset(
       id: id ?? this.id,
@@ -192,6 +220,13 @@ class StudioPreset {
       camPaneOffsetY: camPaneOffsetY ?? this.camPaneOffsetY,
       camPaneCover: camPaneCover ?? this.camPaneCover,
       orientationLock: orientationLock ?? this.orientationLock,
+      bgMode: bgMode ?? this.bgMode,
+      chatUrl: chatUrl ?? this.chatUrl,
+      chatShowInClean: chatShowInClean ?? this.chatShowInClean,
+      chatWidthFrac: chatWidthFrac ?? this.chatWidthFrac,
+      chatHeightFrac: chatHeightFrac ?? this.chatHeightFrac,
+      chatPosX: chatPosX ?? this.chatPosX,
+      chatPosY: chatPosY ?? this.chatPosY,
     );
   }
 
@@ -226,6 +261,13 @@ class StudioPreset {
         'camPaneOffsetY': camPaneOffsetY,
         'camPaneCover': camPaneCover,
         'orientationLock': orientationLock.name,
+        'bgMode': bgMode.name,
+        'chatUrl': chatUrl,
+        'chatShowInClean': chatShowInClean,
+        'chatWidthFrac': chatWidthFrac,
+        'chatHeightFrac': chatHeightFrac,
+        'chatPosX': chatPosX,
+        'chatPosY': chatPosY,
       };
 
   static StudioPreset fromJson(Map<String, dynamic> json) {
@@ -243,6 +285,11 @@ class StudioPreset {
     final orientationLock = StageOrientationLock.values.firstWhere(
       (o) => o.name == orientationName,
       orElse: () => StageOrientationLock.auto,
+    );
+    final bgName = json['bgMode'] as String?;
+    final bgMode = FacecamBgMode.values.firstWhere(
+      (b) => b.name == bgName,
+      orElse: () => FacecamBgMode.off,
     );
     return StudioPreset(
       id: '${json['id'] ?? 'preset'}',
@@ -276,6 +323,13 @@ class StudioPreset {
       camPaneOffsetY: ((json['camPaneOffsetY'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
       camPaneCover: (json['camPaneCover'] as bool?) ?? true,
       orientationLock: orientationLock,
+      bgMode: bgMode,
+      chatUrl: '${json['chatUrl'] ?? ''}',
+      chatShowInClean: (json['chatShowInClean'] as bool?) ?? false,
+      chatWidthFrac: ((json['chatWidthFrac'] as num?)?.toDouble() ?? 0.72).clamp(0.40, 0.96),
+      chatHeightFrac: ((json['chatHeightFrac'] as num?)?.toDouble() ?? 0.28).clamp(0.16, 0.60),
+      chatPosX: ((json['chatPosX'] as num?)?.toDouble() ?? 0.04).clamp(0.0, 1.0),
+      chatPosY: ((json['chatPosY'] as num?)?.toDouble() ?? 0.62).clamp(0.0, 1.0),
     );
   }
 }

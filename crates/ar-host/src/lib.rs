@@ -41,6 +41,7 @@ pub struct HostStatus {
     pub encode_time_ms: f32,
     pub audio_packets_per_sec: f32,
     pub audio_muted: bool,
+    pub active_pairing: Option<PairingBundle>,
     pub last_event: String,
 }
 
@@ -58,6 +59,7 @@ impl Default for HostStatus {
             encode_time_ms: 0.0,
             audio_packets_per_sec: 0.0,
             audio_muted: false,
+            active_pairing: None,
             last_event: "Idle — press START HOST".to_owned(),
         }
     }
@@ -125,6 +127,10 @@ impl PairingBundle {
 
     pub fn is_still_valid(&self) -> bool {
         self.session.is_valid(now_ms())
+    }
+
+    pub fn remaining_secs(&self) -> u64 {
+        self.session.expires_at_ms().saturating_sub(now_ms()) / 1000
     }
 }
 
@@ -260,6 +266,19 @@ pub async fn run_with_bundle(
     shutdown_rx: watch::Receiver<bool>,
     status_tx: watch::Sender<HostStatus>,
 ) -> Result<(), HostError> {
+    let (_refresh_tx, refresh_rx) = watch::channel(0u64);
+    run_with_controls(config, bundle, shutdown_rx, refresh_rx, status_tx).await
+}
+
+/// Run the host daemon with automatic QR/PIN rotation on expiry or consumption,
+/// plus an optional manual `refresh_rx` trigger from the companion GUI.
+pub async fn run_with_controls(
+    config: HostConfig,
+    bundle: PairingBundle,
+    shutdown_rx: watch::Receiver<bool>,
+    mut refresh_rx: watch::Receiver<u64>,
+    status_tx: watch::Sender<HostStatus>,
+) -> Result<(), HostError> {
     use ar_protocol::signaling::{ControlCommand, SignalingMessage};
     use ar_transport::webrtc_transport::WebRtcPeer;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -299,8 +318,68 @@ pub async fn run_with_bundle(
         lan_ip: primary_ip.clone(),
         port: config.port,
         encoder_mode: EncoderMode::SoftwareFast,
+        active_pairing: Some(bundle.clone()),
         last_event: format!("Listening on {primary_ip}:{} — waiting for iPhone", config.port),
         ..HostStatus::default()
+    });
+
+    // Auto-refresh QR & 6-digit PIN whenever expired, already consumed, or
+    // manually requested by the GUI — without revoking active streaming tokens.
+    let rot_state = state.clone();
+    let rot_config = config.clone();
+    let rot_status = status_tx.clone();
+    let mut rot_shutdown = shutdown_rx.clone();
+    let pairing_rotator = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut refresh_closed = false;
+        loop {
+            let manual_trigger = tokio::select! {
+                _ = rot_shutdown.changed() => {
+                    if *rot_shutdown.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+                res = refresh_rx.changed(), if !refresh_closed => {
+                    if res.is_err() {
+                        refresh_closed = true;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                _ = tick.tick() => false,
+            };
+
+            let needs_rotate = {
+                let session = rot_state.pairing.lock().await;
+                manual_trigger || session.used || now_ms() >= session.expires_at_ms()
+            };
+            if !needs_rotate {
+                continue;
+            }
+            let next_bundle = default_pairing_bundle(&rot_config);
+            let next_ip = next_bundle
+                .qr
+                .ips
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1".to_owned());
+            let next_pin = next_bundle.session.pin.clone();
+            {
+                let mut session = rot_state.pairing.lock().await;
+                *session = next_bundle.session.clone();
+            }
+            println!("[ar-host] refreshed QR/PIN -> {next_pin} ({next_ip})");
+            rot_status.send_modify(|s| {
+                s.lan_ip = next_ip;
+                s.active_pairing = Some(next_bundle);
+                if !s.client_connected {
+                    s.last_event = format!("QR & PIN diperbarui (PIN: {next_pin})");
+                }
+            });
+        }
     });
 
     let peer_slot: Arc<std::sync::RwLock<Option<Arc<WebRtcPeer>>>> =
@@ -769,6 +848,7 @@ pub async fn run_with_bundle(
         peer.close().await;
     }
     rtc_task.abort();
+    pairing_rotator.abort();
     #[cfg(target_os = "macos")]
     {
         media_task.abort();
@@ -803,6 +883,7 @@ mod tests {
         assert!(card.contains("arremote://pair?v=1"));
         assert!(!qr_ascii(&bundle.qr.to_uri()).unwrap().is_empty());
         assert!(bundle.is_still_valid());
+        assert!(bundle.remaining_secs() > 0);
     }
 
     #[test]

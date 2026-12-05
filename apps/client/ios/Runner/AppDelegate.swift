@@ -1,13 +1,19 @@
 import AVFoundation
+import CoreImage
+import CoreVideo
 import Darwin
 import Flutter
+import Metal
 import UIKit
+import Vision
+import WebKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var interruptionObserver: NSObjectProtocol?
   private var activeBonjourBrowser: BonjourHostScanner?
   private let micMeter = MicLevelMonitor()
+  private var segmentedCamera: SegmentedCameraController?
 
   override func application(
     _ application: UIApplication,
@@ -19,9 +25,13 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
+    let registrar = engineBridge.applicationRegistrar
+    segmentedCamera = SegmentedCameraController(textureRegistry: registrar.textures())
+    registrar.register(ChatWebViewFactory(), withId: "ar.remote/chat_webview")
+
     let channel = FlutterMethodChannel(
       name: "ar.remote/system",
-      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+      binaryMessenger: registrar.messenger()
     )
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
@@ -52,6 +62,24 @@ import UIKit
         result(self?.micMeter.snapshot() ?? ["level": 0.0, "db": -60.0, "active": false])
       case "stopMicMeter":
         self?.micMeter.stop()
+        result(true)
+      case "startSegmentedCamera":
+        let args = (call.arguments as? [String: Any]) ?? [:]
+        let front = (args["front"] as? Bool) ?? true
+        let mirrored = (args["mirrored"] as? Bool) ?? true
+        let bgMode = (args["bgMode"] as? String) ?? "transparent"
+        self?.segmentedCamera?.start(front: front, mirrored: mirrored, bgMode: bgMode) { info in
+          result(info)
+        }
+      case "updateSegmentedCamera":
+        let args = (call.arguments as? [String: Any]) ?? [:]
+        let front = args["front"] as? Bool
+        let mirrored = args["mirrored"] as? Bool
+        let bgMode = args["bgMode"] as? String
+        self?.segmentedCamera?.update(front: front, mirrored: mirrored, bgMode: bgMode)
+        result(true)
+      case "stopSegmentedCamera":
+        self?.segmentedCamera?.stop()
         result(true)
       case "setCameraTorch":
         let args = (call.arguments as? [String: Any]) ?? [:]
@@ -396,5 +424,374 @@ private final class BonjourHostScanner: NSObject, NetServiceBrowserDelegate, Net
       }
     }
     return result
+  }
+}
+
+/// On-device Apple Neural Engine (`VNGeneratePersonSegmentationRequest`) + Metal
+/// `CIContext` background removal camera rendered directly into a zero-copy
+/// `FlutterTexture` with premultiplied BGRA alpha (transparent cutout over game!).
+private final class SegmentedCameraController:
+  NSObject,
+  FlutterTexture,
+  AVCaptureVideoDataOutputSampleBufferDelegate
+{
+  private let textureRegistry: FlutterTextureRegistry
+  private let session = AVCaptureSession()
+  private let videoQueue = DispatchQueue(label: "ar.remote.segmented.camera", qos: .userInteractive)
+  private let pixelLock = NSLock()
+  private let stateLock = NSLock()
+
+  private var textureId: Int64 = -1
+  private var latestBuffer: CVPixelBuffer?
+  private var bufferPool: CVPixelBufferPool?
+  private var poolWidth: Int = 0
+  private var poolHeight: Int = 0
+
+  private var isFront: Bool = true
+  private var isMirrored: Bool = true
+  private var bgMode: String = "transparent"
+  private var isRunning: Bool = false
+
+  private let sequenceHandler = VNSequenceRequestHandler()
+  private var segmentationRequest: AnyObject?
+  private let colorSpace = CGColorSpaceCreateDeviceRGB()
+  private let ciContext: CIContext = {
+    if let device = MTLCreateSystemDefaultDevice() {
+      return CIContext(
+        mtlDevice: device,
+        options: [
+          .workingColorSpace: NSNull(),
+          .cacheIntermediates: false,
+        ]
+      )
+    }
+    return CIContext(options: [.cacheIntermediates: false])
+  }()
+
+  init(textureRegistry: FlutterTextureRegistry) {
+    self.textureRegistry = textureRegistry
+    super.init()
+  }
+
+  func start(
+    front: Bool,
+    mirrored: Bool,
+    bgMode: String,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    guard #available(iOS 15.0, *) else {
+      completion(["ok": false, "reason": "Membutuhkan iOS 15 atau lebih baru"])
+      return
+    }
+    let status = AVCaptureDevice.authorizationStatus(for: .video)
+    switch status {
+    case .authorized:
+      beginCapture(front: front, mirrored: mirrored, bgMode: bgMode, completion: completion)
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+        DispatchQueue.main.async {
+          guard granted, let self = self else {
+            completion(["ok": false, "reason": "Izin kamera ditolak"])
+            return
+          }
+          self.beginCapture(front: front, mirrored: mirrored, bgMode: bgMode, completion: completion)
+        }
+      }
+    default:
+      completion(["ok": false, "reason": "Izin kamera belum diaktifkan di Settings"])
+    }
+  }
+
+  @available(iOS 15.0, *)
+  private func beginCapture(
+    front: Bool,
+    mirrored: Bool,
+    bgMode: String,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    DispatchQueue.main.async {
+      if self.textureId == -1 {
+        self.textureId = self.textureRegistry.register(self)
+      }
+      let registeredId = self.textureId
+
+      self.videoQueue.async {
+        self.stateLock.lock()
+        self.isFront = front
+        self.isMirrored = mirrored
+        self.bgMode = bgMode
+        self.stateLock.unlock()
+
+        if self.segmentationRequest == nil {
+          let req = VNGeneratePersonSegmentationRequest()
+          req.qualityLevel = .balanced
+          req.outputPixelFormat = kCVPixelFormatType_OneComponent8
+          self.segmentationRequest = req
+        }
+
+        let configured = self.configureSessionLocked(front: front, mirrored: mirrored)
+        if configured {
+          if !self.session.isRunning {
+            self.session.startRunning()
+          }
+          self.stateLock.lock()
+          self.isRunning = true
+          self.stateLock.unlock()
+          DispatchQueue.main.async {
+            completion([
+              "ok": true,
+              "textureId": Int(registeredId),
+              "width": 540.0,
+              "height": 960.0,
+            ])
+          }
+        } else {
+          DispatchQueue.main.async {
+            completion(["ok": false, "reason": "Gagal membuka kamera iPhone"])
+          }
+        }
+      }
+    }
+  }
+
+  func update(front: Bool?, mirrored: Bool?, bgMode: String?) {
+    videoQueue.async {
+      self.stateLock.lock()
+      let prevFront = self.isFront
+      let prevMirrored = self.isMirrored
+      if let f = front { self.isFront = f }
+      if let m = mirrored { self.isMirrored = m }
+      if let b = bgMode { self.bgMode = b }
+      let nextFront = self.isFront
+      let nextMirrored = self.isMirrored
+      let running = self.isRunning
+      self.stateLock.unlock()
+
+      if running && (nextFront != prevFront || nextMirrored != prevMirrored) {
+        _ = self.configureSessionLocked(front: nextFront, mirrored: nextMirrored)
+      }
+    }
+  }
+
+  func stop() {
+    videoQueue.async {
+      if self.session.isRunning {
+        self.session.stopRunning()
+      }
+      self.stateLock.lock()
+      self.isRunning = false
+      self.stateLock.unlock()
+
+      self.pixelLock.lock()
+      self.latestBuffer = nil
+      self.pixelLock.unlock()
+
+      DispatchQueue.main.async {
+        if self.textureId != -1 {
+          self.textureRegistry.unregisterTexture(self.textureId)
+          self.textureId = -1
+        }
+      }
+    }
+  }
+
+  private func configureSessionLocked(front: Bool, mirrored: Bool) -> Bool {
+    session.beginConfiguration()
+    defer { session.commitConfiguration() }
+
+    if session.canSetSessionPreset(.iFrame960x540) {
+      session.sessionPreset = .iFrame960x540
+    } else if session.canSetSessionPreset(.medium) {
+      session.sessionPreset = .medium
+    }
+
+    for input in session.inputs {
+      session.removeInput(input)
+    }
+    for output in session.outputs {
+      session.removeOutput(output)
+    }
+
+    let position: AVCaptureDevice.Position = front ? .front : .back
+    guard
+      let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+      let input = try? AVCaptureDeviceInput(device: device),
+      session.canAddInput(input)
+    else {
+      return false
+    }
+
+    if (try? device.lockForConfiguration()) != nil {
+      let fps30 = CMTime(value: 1, timescale: 30)
+      device.activeVideoMinFrameDuration = fps30
+      device.activeVideoMaxFrameDuration = fps30
+      device.unlockForConfiguration()
+    }
+    session.addInput(input)
+
+    let output = AVCaptureVideoDataOutput()
+    output.videoSettings = [
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+    ]
+    output.alwaysDiscardsLateVideoFrames = true
+    output.setSampleBufferDelegate(self, queue: videoQueue)
+    guard session.canAddOutput(output) else {
+      return false
+    }
+    session.addOutput(output)
+
+    if let conn = output.connection(with: .video) {
+      if conn.isVideoOrientationSupported {
+        conn.videoOrientation = .portrait
+      }
+      if conn.isVideoMirroringSupported {
+        conn.automaticallyAdjustsVideoMirroring = false
+        conn.isVideoMirrored = front && mirrored
+      }
+    }
+    return true
+  }
+
+  private func dequeuePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    if bufferPool == nil || poolWidth != width || poolHeight != height {
+      bufferPool = nil
+      let attrs: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey: width,
+        kCVPixelBufferHeightKey: height,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        kCVPixelBufferMetalCompatibilityKey: true,
+      ]
+      var pool: CVPixelBufferPool?
+      let status = CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+      if status == kCVReturnSuccess {
+        bufferPool = pool
+        poolWidth = width
+        poolHeight = height
+      }
+    }
+    guard let pool = bufferPool else { return nil }
+    var outBuffer: CVPixelBuffer?
+    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuffer)
+    return status == kCVReturnSuccess ? outBuffer : nil
+  }
+
+  func captureOutput(
+    _ output: AVCaptureOutput,
+    didOutput sampleBuffer: CMSampleBuffer,
+    from connection: AVCaptureConnection
+  ) {
+    guard #available(iOS 15.0, *) else { return }
+    autoreleasepool {
+      guard
+        let req = segmentationRequest as? VNGeneratePersonSegmentationRequest,
+        let srcBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
+      else { return }
+
+      do {
+        try sequenceHandler.perform([req], on: srcBuffer)
+      } catch {
+        return
+      }
+      guard let maskBuffer = req.results?.first?.pixelBuffer else { return }
+
+      let originalCI = CIImage(cvPixelBuffer: srcBuffer)
+      let extent = originalCI.extent
+      var maskCI = CIImage(cvPixelBuffer: maskBuffer)
+      let scaleX = extent.width / max(maskCI.extent.width, 1.0)
+      let scaleY = extent.height / max(maskCI.extent.height, 1.0)
+      maskCI = maskCI.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+
+      stateLock.lock()
+      let mode = bgMode
+      stateLock.unlock()
+
+      let bgColor: CIColor
+      switch mode {
+      case "green":
+        bgColor = CIColor(red: 0.0, green: 0.85, blue: 0.25, alpha: 1.0)
+      case "dark":
+        bgColor = CIColor(red: 0.055, green: 0.055, blue: 0.070, alpha: 1.0)
+      case "paper":
+        bgColor = CIColor(red: 1.0, green: 0.992, blue: 0.961, alpha: 1.0)
+      case "yellow":
+        bgColor = CIColor(red: 1.0, green: 0.898, blue: 0.0, alpha: 1.0)
+      case "mint":
+        bgColor = CIColor(red: 0.0, green: 0.898, blue: 0.60, alpha: 1.0)
+      default:
+        bgColor = CIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0)
+      }
+      let bgCI = CIImage(color: bgColor).cropped(to: extent)
+
+      guard let blend = CIFilter(name: "CIBlendWithMask") else { return }
+      blend.setValue(originalCI, forKey: kCIInputImageKey)
+      blend.setValue(bgCI, forKey: kCIInputBackgroundImageKey)
+      blend.setValue(maskCI, forKey: kCIInputMaskImageKey)
+      guard let outputCI = blend.outputImage else { return }
+
+      let w = Int(extent.width)
+      let h = Int(extent.height)
+      guard let outBuf = dequeuePixelBuffer(width: w, height: h) else { return }
+      ciContext.render(outputCI, to: outBuf, bounds: extent, colorSpace: colorSpace)
+
+      pixelLock.lock()
+      latestBuffer = outBuf
+      pixelLock.unlock()
+
+      let tid = textureId
+      if tid != -1 {
+        textureRegistry.textureFrameAvailable(tid)
+      }
+    }
+  }
+
+  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    pixelLock.lock()
+    defer { pixelLock.unlock() }
+    guard let buf = latestBuffer else { return nil }
+    return Unmanaged.passRetained(buf)
+  }
+}
+
+/// Transparent native iOS WKWebView platform view for Live Chat widgets
+/// (TikFinity TikTok Live chat overlay, StreamElements, Streamlabs, etc.).
+private final class ChatWebViewFactory: NSObject, FlutterPlatformViewFactory {
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(
+    withFrame frame: CGRect,
+    viewIdentifier viewId: Int64,
+    arguments args: Any?
+  ) -> FlutterPlatformView {
+    let params = (args as? [String: Any]) ?? [:]
+    let urlString = (params["url"] as? String) ?? ""
+    return ChatWebViewPlatformView(frame: frame, urlString: urlString)
+  }
+}
+
+private final class ChatWebViewPlatformView: NSObject, FlutterPlatformView {
+  private let webView: WKWebView
+
+  init(frame: CGRect, urlString: String) {
+    let config = WKWebViewConfiguration()
+    config.allowsInlineMediaPlayback = true
+    config.mediaTypesRequiringUserActionForPlayback = []
+    let view = WKWebView(frame: frame, configuration: config)
+    view.isOpaque = false
+    view.backgroundColor = .clear
+    view.scrollView.isOpaque = false
+    view.scrollView.backgroundColor = .clear
+    view.scrollView.bounces = false
+    if let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" {
+      view.load(URLRequest(url: url))
+    }
+    self.webView = view
+    super.init()
+  }
+
+  func view() -> UIView {
+    webView
   }
 }

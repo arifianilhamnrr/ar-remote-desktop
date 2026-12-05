@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import '../../core/webrtc_client.dart';
 import '../../src/bridge/generated/api.dart' show TelemetryDto;
 import '../../theme/brutal_tokens.dart';
 import '../../theme/brutal_widgets.dart';
+import '../chat/live_chat_service.dart';
 import '../facecam/facecam_controller.dart';
 import '../facecam/facecam_shapes.dart';
 import '../facecam/studio_preset.dart';
@@ -51,6 +53,10 @@ class _StageScreenState extends State<StageScreen> {
   static const double _maxScreenScale = 2.50;
   static const double _minSplitRatio = 0.25;
   static const double _maxSplitRatio = 0.75;
+  static const double _minChatWidth = 0.40;
+  static const double _maxChatWidth = 0.96;
+  static const double _minChatHeight = 0.16;
+  static const double _maxChatHeight = 0.60;
 
   bool _cleanMode = false;
   bool _remoteMode = false;
@@ -77,6 +83,18 @@ class _StageScreenState extends State<StageScreen> {
   double _camPaneOffsetY = 0.0;
   bool _camPaneCover = true;
   StageOrientationLock _orientationLock = StageOrientationLock.auto;
+  FacecamBgMode _bgMode = FacecamBgMode.off;
+
+  /// Live Chat Overlay state (YouTube Live, Twitch, TikFinity / Chat Widget URL).
+  final LiveChatController _chat = LiveChatController();
+  bool _chatOverlayEnabled = false;
+  bool _chatShowInClean = false;
+  bool _chatInteractive = false;
+  String _chatUrl = '';
+  double _chatWidthFrac = 0.72;
+  double _chatHeightFrac = 0.28;
+  double _chatPosX = 0.04;
+  double _chatPosY = 0.62;
 
   FacecamShape _shape = FacecamShape.circle;
   double _borderWidth = 4;
@@ -107,6 +125,9 @@ class _StageScreenState extends State<StageScreen> {
   void initState() {
     super.initState();
     _presetStore = widget.presetStore ?? StudioPresetStore();
+    _chat.onUpdated = () {
+      if (mounted) setState(() {});
+    };
     IosSystemBridge.setWakelock(true);
     _initAudioAndPresets();
     if (_hasHost) {
@@ -199,6 +220,13 @@ class _StageScreenState extends State<StageScreen> {
       camPaneOffsetY: _camPaneOffsetY,
       camPaneCover: _camPaneCover,
       orientationLock: _orientationLock,
+      bgMode: _bgMode,
+      chatUrl: _chatUrl,
+      chatShowInClean: _chatShowInClean,
+      chatWidthFrac: _chatWidthFrac,
+      chatHeightFrac: _chatHeightFrac,
+      chatPosX: _chatPosX,
+      chatPosY: _chatPosY,
     );
   }
 
@@ -227,10 +255,18 @@ class _StageScreenState extends State<StageScreen> {
     _camPaneOffsetY = preset.camPaneOffsetY;
     _camPaneCover = preset.camPaneCover;
     _orientationLock = preset.orientationLock;
+    _bgMode = preset.bgMode;
+    _chatUrl = preset.chatUrl;
+    _chatShowInClean = preset.chatShowInClean;
+    _chatWidthFrac = preset.chatWidthFrac;
+    _chatHeightFrac = preset.chatHeightFrac;
+    _chatPosX = preset.chatPosX;
+    _chatPosY = preset.chatPosY;
     _facecam.configurePreferences(
       frontCamera: preset.frontCamera,
       mirrored: preset.mirrored,
       torchLevel: preset.torchLevel,
+      bgMode: preset.bgMode,
     );
   }
 
@@ -242,6 +278,7 @@ class _StageScreenState extends State<StageScreen> {
     _applyOrientationLock();
     if (_camOn && widget.enableLiveCamera) {
       await _facecam.switchCamera(toFront: preset.frontCamera);
+      await _facecam.setBackgroundMode(preset.bgMode);
     }
     _client?.setAudioMuted(_muted);
     await _client?.setAudioVolume(_gameVolume);
@@ -305,6 +342,7 @@ class _StageScreenState extends State<StageScreen> {
     SystemChrome.setPreferredOrientations(const []);
     IosSystemBridge.stopMicMeter();
     IosSystemBridge.setWakelock(false);
+    _chat.dispose();
     _client?.dispose();
     _facecam.dispose();
     super.dispose();
@@ -990,6 +1028,63 @@ class _StageScreenState extends State<StageScreen> {
                   ),
                 ],
                 const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('REMOVE BACKGROUND (AI)',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    BrutalBadge(
+                      label: _bgMode.label,
+                      color: _bgMode == FacecamBgMode.off
+                          ? BrutalColors.paperAlt
+                          : BrutalColors.mint,
+                      small: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final mode in FacecamBgMode.values)
+                      BrutalButton(
+                        label: mode.label,
+                        small: true,
+                        variant: mode == _bgMode
+                            ? BrutalVariant.primary
+                            : BrutalVariant.ghost,
+                        onPressed: () async {
+                          update(() {
+                            _bgMode = mode;
+                            // For transparent cutout in floating mode, strip opaque shadow/border
+                            // automatically so the user silhouette floats directly over gameplay.
+                            if (mode == FacecamBgMode.transparent && !isSplit) {
+                              _borderWidth = 0;
+                              _shadowColor = null;
+                            }
+                          });
+                          if (widget.enableLiveCamera) {
+                            await _facecam.setBackgroundMode(mode);
+                            if (mounted) setState(() {});
+                            setSheetState(() {});
+                            if (_facecam.error != null) {
+                              _hint(_facecam.error!);
+                            }
+                          }
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'CUTOUT menghapus latar belakang langsung di Apple Neural Engine (iPhone) jadi badan kamu tampil transparan di atas game.',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(fontSize: 11.5),
+                ),
+                const SizedBox(height: 16),
                 _buildRotationControls(
                   title: 'ROTASI WEBCAM',
                   quarterTurns: _camQuarterTurns,
@@ -1581,6 +1676,359 @@ class _StageScreenState extends State<StageScreen> {
     );
   }
 
+  void _openChatStudio() {
+    final urlController = TextEditingController(text: _chatUrl);
+    showBrutalSheet<void>(
+      context: context,
+      scrim: false,
+      maxHeightFraction: 0.56,
+      child: StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          void update(VoidCallback fn) {
+            setState(fn);
+            setSheetState(() {});
+            _persistLibrary();
+          }
+
+          final wNorm = ((_chatWidthFrac - _minChatWidth) /
+                  (_maxChatWidth - _minChatWidth))
+              .clamp(0.0, 1.0);
+          final hNorm = ((_chatHeightFrac - _minChatHeight) /
+                  (_maxChatHeight - _minChatHeight))
+              .clamp(0.0, 1.0);
+
+          return Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('LIVE CHAT OVERLAY',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    BrutalBadge(
+                      label: _chat.status,
+                      color: _chat.isConnected
+                          ? BrutalColors.mint
+                          : BrutalColors.yellow,
+                      small: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlController,
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    labelText: 'LINK LIVE / CHAT WIDGET URL',
+                    hintText: 'YouTube Live / Twitch / TikFinity Widget URL',
+                    filled: true,
+                    fillColor: BrutalColors.white,
+                    border: OutlineInputBorder(
+                      borderSide: BorderSide(
+                          color: BrutalColors.ink, width: BrutalTokens.stroke),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    BrutalButton(
+                      label: _chat.isConnecting ? 'CONNECTING...' : 'CONNECT CHAT',
+                      icon: Icons.link,
+                      small: true,
+                      variant: BrutalVariant.mint,
+                      onPressed: () async {
+                        final input = urlController.text.trim();
+                        update(() {
+                          _chatUrl = input;
+                          _chatOverlayEnabled = true;
+                        });
+                        await _chat.connect(input);
+                        if (mounted) setState(() {});
+                        setSheetState(() {});
+                      },
+                    ),
+                    if (_chat.platform == LiveChatPlatform.tiktok &&
+                        _chat.activeUrl != null)
+                      BrutalButton(
+                        label: 'BUKA WEBVIEW',
+                        icon: Icons.open_in_browser,
+                        small: true,
+                        variant: BrutalVariant.blue,
+                        onPressed: () async {
+                          update(() => _chatOverlayEnabled = true);
+                          await _chat.connect(_chat.activeUrl!,
+                              forceWebView: true);
+                          if (mounted) setState(() {});
+                          setSheetState(() {});
+                        },
+                      ),
+                    BrutalButton(
+                      label: '+ TEST CHAT',
+                      icon: Icons.add_comment,
+                      small: true,
+                      variant: BrutalVariant.primary,
+                      onPressed: () {
+                        update(() => _chatOverlayEnabled = true);
+                        _chat.pushTestMessage();
+                        setSheetState(() {});
+                      },
+                    ),
+                    BrutalButton(
+                      label: 'STOP / CLEAR',
+                      small: true,
+                      variant: BrutalVariant.danger,
+                      onPressed: () async {
+                        await _chat.disconnect();
+                        _chat.clearMessages();
+                        update(() => _chatOverlayEnabled = false);
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Support langsung: YouTube Live & Twitch. Untuk TikTok Live, tempel Chat Widget URL (TikFinity / StreamElements / SocialStream) agar transparan tanpa blokir.',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(fontSize: 11.5),
+                ),
+                if (_chat.infoNotice != null) ...[
+                  const SizedBox(height: 10),
+                  BrutalCard(
+                    color: BrutalColors.yellow,
+                    padding: const EdgeInsets.all(10),
+                    child: Text(
+                      _chat.infoNotice!,
+                      style: BrutalTokens.mono.copyWith(fontSize: 11),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                BrutalToggle(
+                  value: _chatOverlayEnabled,
+                  offLabel: 'OVERLAY OFF',
+                  onLabel: 'OVERLAY ON',
+                  onChanged: (v) => update(() => _chatOverlayEnabled = v),
+                ),
+                const SizedBox(height: 10),
+                BrutalToggle(
+                  value: _chatShowInClean,
+                  offLabel: 'SEMBUNYI DI CLEAN',
+                  onLabel: 'TAMPIL DI CLEAN',
+                  onChanged: (v) => update(() => _chatShowInClean = v),
+                ),
+                const SizedBox(height: 10),
+                BrutalToggle(
+                  value: _chatInteractive,
+                  offLabel: 'TEMBUS SENTUH',
+                  onLabel: 'BISA SCROLL',
+                  onChanged: (v) => update(() => _chatInteractive = v),
+                ),
+                const SizedBox(height: 14),
+                BrutalSlider(
+                  label: 'LEBAR CHAT',
+                  valueLabel: '${(_chatWidthFrac * 100).round()}%',
+                  value: wNorm,
+                  color: BrutalColors.blue,
+                  onChanged: (v) => update(() {
+                    _chatWidthFrac =
+                        _minChatWidth + v * (_maxChatWidth - _minChatWidth);
+                  }),
+                ),
+                const SizedBox(height: 10),
+                BrutalSlider(
+                  label: 'TINGGI CHAT',
+                  valueLabel: '${(_chatHeightFrac * 100).round()}%',
+                  value: hNorm,
+                  color: BrutalColors.mint,
+                  onChanged: (v) => update(() {
+                    _chatHeightFrac =
+                        _minChatHeight + v * (_maxChatHeight - _minChatHeight);
+                  }),
+                ),
+                const SizedBox(height: 10),
+                BrutalSlider(
+                  label: 'POSISI X CHAT',
+                  valueLabel: '${(_chatPosX * 100).round()}%',
+                  value: _chatPosX.clamp(0.0, 1.0),
+                  color: BrutalColors.yellow,
+                  onChanged: (v) => update(() => _chatPosX = v),
+                ),
+                const SizedBox(height: 10),
+                BrutalSlider(
+                  label: 'POSISI Y CHAT',
+                  valueLabel: '${(_chatPosY * 100).round()}%',
+                  value: _chatPosY.clamp(0.0, 1.0),
+                  color: BrutalColors.yellow,
+                  onChanged: (v) => update(() => _chatPosY = v),
+                ),
+                const SizedBox(height: 16),
+                BrutalButton(
+                  label: 'DONE',
+                  variant: BrutalVariant.mint,
+                  expanded: true,
+                  onPressed: () => Navigator.pop(sheetCtx),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget? _buildCameraVideo({required bool cover}) {
+    if (!_facecam.isActive) return null;
+    if (_facecam.usesSegmentedTexture && _facecam.segmentedTextureId != null) {
+      final texSize = _facecam.segmentedSize;
+      return FittedBox(
+        fit: cover ? BoxFit.cover : BoxFit.contain,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: texSize.width,
+          height: texSize.height,
+          child: Texture(textureId: _facecam.segmentedTextureId!),
+        ),
+      );
+    }
+    return RTCVideoView(
+      _facecam.renderer,
+      mirror: _facecam.isMirrored,
+      objectFit: cover
+          ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+          : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+    );
+  }
+
+  Widget _buildChatOverlay() {
+    final viewport = MediaQuery.sizeOf(context);
+    final boxW = (viewport.width * _chatWidthFrac).clamp(140.0, viewport.width);
+    final boxH =
+        (viewport.height * _chatHeightFrac).clamp(90.0, viewport.height * 0.7);
+    final maxLeft = (viewport.width - boxW).clamp(0.0, double.infinity);
+    final maxTop = (viewport.height - boxH).clamp(0.0, double.infinity);
+    final left = (_chatPosX * maxLeft).clamp(0.0, maxLeft);
+    final top = (_chatPosY * maxTop).clamp(0.0, maxTop);
+
+    Widget inner;
+    if (_chat.isWebViewMode && Platform.isIOS) {
+      inner = UiKitView(
+        key: ValueKey<String>(_chat.webViewUrl!),
+        viewType: 'ar.remote/chat_webview',
+        creationParams: <String, dynamic>{'url': _chat.webViewUrl!},
+        creationParamsCodec: const StandardMessageCodec(),
+      );
+    } else {
+      final msgs = _chat.messages;
+      inner = Container(
+        decoration: BoxDecoration(
+          color: const Color(0xCC0A0A0A),
+          border: Border.all(
+            color: _cleanMode ? Colors.transparent : BrutalColors.yellow,
+            width: _cleanMode ? 0 : 2,
+          ),
+          borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
+        ),
+        padding: const EdgeInsets.all(8),
+        child: msgs.isEmpty
+            ? Center(
+                child: Text(
+                  _chat.isConnected
+                      ? 'Menunggu komentar masuk (${_chat.status})...'
+                      : 'Tekan + TEST CHAT atau CONNECT LINK LIVE di menu CHAT',
+                  style: BrutalTokens.mono.copyWith(
+                    color: BrutalColors.white.withValues(alpha: 0.75),
+                    fontSize: 10.5,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              )
+            : ListView.builder(
+                reverse: true,
+                padding: EdgeInsets.zero,
+                itemCount: msgs.length,
+                itemBuilder: (ctx, i) {
+                  final msg = msgs[msgs.length - 1 - i];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xE614141A),
+                        border: Border.all(
+                          color: BrutalColors.ink,
+                          width: 2,
+                        ),
+                        borderRadius:
+                            const BorderRadius.all(BrutalTokens.radiusBadge),
+                      ),
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            if (msg.badge != null)
+                              TextSpan(
+                                text: '[${msg.badge}] ',
+                                style: BrutalTokens.mono.copyWith(
+                                  color: BrutalColors.yellow,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            TextSpan(
+                              text: '${msg.author}: ',
+                              style: BrutalTokens.mono.copyWith(
+                                color: BrutalColors.mint,
+                                fontSize: 11,
+                              ),
+                            ),
+                            TextSpan(
+                              text: msg.text,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(
+                                    color: BrutalColors.white,
+                                    fontSize: 12,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+      );
+    }
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: boxW,
+      height: boxH,
+      child: RepaintBoundary(
+        child: IgnorePointer(
+          ignoring: !_chatInteractive,
+          child: Container(
+            decoration: (!_cleanMode && _chat.isWebViewMode)
+                ? BoxDecoration(
+                    border: Border.all(color: BrutalColors.yellow, width: 2),
+                  )
+                : null,
+            child: inner,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildWebcamSplitPane() {
     return RepaintBoundary(
       child: LayoutBuilder(
@@ -1589,14 +2037,9 @@ class _StageScreenState extends State<StageScreen> {
           final ty = _camPaneOffsetY * constraints.maxHeight * 0.5;
 
           Widget camContent;
-          if (_camOn && _facecam.isActive) {
-            camContent = RTCVideoView(
-              _facecam.renderer,
-              mirror: _facecam.isMirrored,
-              objectFit: _camPaneCover
-                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-            );
+          final liveCam = _camOn ? _buildCameraVideo(cover: _camPaneCover) : null;
+          if (liveCam != null) {
+            camContent = liveCam;
           } else if (_cleanMode && !_camOn) {
             camContent = const ColoredBox(color: BrutalColors.stage);
           } else {
@@ -1784,12 +2227,7 @@ class _StageScreenState extends State<StageScreen> {
                         child: _facecam.isActive
                             ? RotatedBox(
                                 quarterTurns: _camQuarterTurns,
-                                child: RTCVideoView(
-                                  _facecam.renderer,
-                                  mirror: _facecam.isMirrored,
-                                  objectFit: RTCVideoViewObjectFit
-                                      .RTCVideoViewObjectFitCover,
-                                ),
+                                child: _buildCameraVideo(cover: true),
                               )
                             : null,
                       ),
@@ -1797,6 +2235,10 @@ class _StageScreenState extends State<StageScreen> {
                   ),
                 ),
             ],
+
+            // Layer 2.5: Live Chat Overlay (YouTube Live, Twitch, TikFinity/Widget URL)
+            if (_chatOverlayEnabled && (!_cleanMode || _chatShowInClean))
+              _buildChatOverlay(),
 
             // Layer 3: TikTok Live Safe-Area Guide (NEVER shown in Clean Feed Mode)
             if (!_cleanMode && _safeArea)
@@ -1953,6 +2395,15 @@ class _StageScreenState extends State<StageScreen> {
                           ? BrutalVariant.primary
                           : BrutalVariant.ghost,
                       onPressed: _toggleTorch,
+                    ),
+                    BrutalButton(
+                      label: _chatOverlayEnabled ? 'CHAT ON' : 'CHAT',
+                      icon: Icons.chat_bubble_outline,
+                      small: true,
+                      variant: _chatOverlayEnabled
+                          ? BrutalVariant.mint
+                          : BrutalVariant.ghost,
+                      onPressed: _openChatStudio,
                     ),
                     BrutalButton(
                       label: 'PRESETS',

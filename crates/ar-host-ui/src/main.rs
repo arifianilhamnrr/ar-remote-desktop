@@ -49,6 +49,8 @@ struct HostApp {
     bundle: Option<PairingBundle>,
     qr: Option<QrMatrix>,
     shutdown_tx: Option<watch::Sender<bool>>,
+    refresh_tx: Option<watch::Sender<u64>>,
+    refresh_seq: u64,
     status_rx: Option<watch::Receiver<HostStatus>>,
     last_status: HostStatus,
     fps_60: bool,
@@ -62,6 +64,8 @@ impl Default for HostApp {
             bundle: None,
             qr: None,
             shutdown_tx: None,
+            refresh_tx: None,
+            refresh_seq: 0,
             status_rx: None,
             last_status: HostStatus::default(),
             fps_60: false,
@@ -81,13 +85,17 @@ impl HostApp {
         self.running = true;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (refresh_tx, refresh_rx) = watch::channel(0u64);
         let (status_tx, status_rx) = watch::channel(HostStatus {
             running: true,
             screen_permission: screen_capture_permission(),
+            active_pairing: Some(bundle.clone()),
             last_event: "Starting mDNS + signaling + WebRTC...".to_owned(),
             ..HostStatus::default()
         });
         self.shutdown_tx = Some(shutdown_tx);
+        self.refresh_tx = Some(refresh_tx);
+        self.refresh_seq = 0;
         self.status_rx = Some(status_rx);
 
         std::thread::spawn(move || {
@@ -96,10 +104,11 @@ impl HostApp {
                 .build()
             {
                 Ok(runtime) => {
-                    if let Err(error) = runtime.block_on(ar_host::run_with_bundle(
+                    if let Err(error) = runtime.block_on(ar_host::run_with_controls(
                         config,
                         bundle,
                         shutdown_rx,
+                        refresh_rx,
                         status_tx.clone(),
                     )) {
                         eprintln!("[ar-host-ui] {error}");
@@ -120,15 +129,24 @@ impl HostApp {
         });
     }
 
+    fn request_qr_refresh(&mut self) {
+        if let Some(tx) = &self.refresh_tx {
+            self.refresh_seq = self.refresh_seq.wrapping_add(1);
+            let _ = tx.send(self.refresh_seq);
+        }
+    }
+
     fn stop_host(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
         }
+        self.refresh_tx = None;
         self.running = false;
         self.bundle = None;
         self.qr = None;
         self.last_status.running = false;
         self.last_status.client_connected = false;
+        self.last_status.active_pairing = None;
         self.last_status.last_event = "Stopped via Kill-Switch".to_owned();
     }
 }
@@ -221,6 +239,17 @@ impl eframe::App for HostApp {
             self.last_status = rx.borrow().clone();
             if self.running && !self.last_status.running {
                 self.running = false;
+            }
+            if let Some(latest) = &self.last_status.active_pairing {
+                let changed = self
+                    .bundle
+                    .as_ref()
+                    .map(|b| b.session.token != latest.session.token)
+                    .unwrap_or(true);
+                if changed {
+                    self.qr = QrMatrix::from_uri(&latest.qr.to_uri());
+                    self.bundle = Some(latest.clone());
+                }
             }
         }
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -392,8 +421,10 @@ impl eframe::App for HostApp {
                         );
                     });
 
-                    // Synchronized Vector QR + PIN Card
+                    // Synchronized Auto-Refreshing Vector QR + PIN Card
+                    let mut trigger_refresh = false;
                     if let Some(bundle) = &self.bundle {
+                        let rem_secs = bundle.remaining_secs();
                         ui.add_space(14.0);
                         brutal_card(ui, egui::Color32::WHITE, |ui| {
                             ui.vertical_centered(|ui| {
@@ -401,18 +432,35 @@ impl eframe::App for HostApp {
                                     paint_qr(ui, matrix, 236.0);
                                 }
                                 ui.add_space(10.0);
-                                brutal_badge(
-                                    ui,
-                                    &format!("PIN: {}", bundle.session.pin),
-                                    ACCENT_YELLOW,
-                                );
+                                ui.horizontal(|ui| {
+                                    brutal_badge(
+                                        ui,
+                                        &format!("PIN: {}", bundle.session.pin),
+                                        ACCENT_YELLOW,
+                                    );
+                                    brutal_badge(
+                                        ui,
+                                        &format!("AUTO-REFRESH: {rem_secs}S"),
+                                        if rem_secs <= 15 {
+                                            ACCENT_ORANGE
+                                        } else {
+                                            ACCENT_MINT
+                                        },
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                if brutal_button(ui, "↻ NEW QR / PIN SEKARANG", ACCENT_BLUE)
+                                    .clicked()
+                                {
+                                    trigger_refresh = true;
+                                }
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new(
-                                        "Scan QR di iPhone -> langsung Pair & Mirror otomatis!",
+                                        "QR & PIN otomatis refresh saat habis atau setelah dipakai.",
                                     )
                                     .strong()
-                                    .size(12.0)
+                                    .size(11.5)
                                     .color(INK_BLACK),
                                 );
                                 ui.add_space(4.0);
@@ -424,6 +472,9 @@ impl eframe::App for HostApp {
                                 );
                             });
                         });
+                    }
+                    if trigger_refresh {
+                        self.request_qr_refresh();
                     }
                     ui.add_space(10.0);
                 });

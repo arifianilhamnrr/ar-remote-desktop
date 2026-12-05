@@ -4,6 +4,21 @@ import '../../theme/brutal_tokens.dart';
 
 enum FacecamShape { circle, brutalSquare, squircle, verticalCard, chamfered, hexagon }
 
+/// On-device Apple Vision / CoreImage background replacement modes.
+enum FacecamBgMode { off, transparent, green, dark, paper, yellow, mint }
+
+extension FacecamBgModeLabel on FacecamBgMode {
+  String get label => switch (this) {
+        FacecamBgMode.off => 'BG: OFF',
+        FacecamBgMode.transparent => 'CUTOUT',
+        FacecamBgMode.green => 'GREEN',
+        FacecamBgMode.dark => 'DARK',
+        FacecamBgMode.paper => 'PAPER',
+        FacecamBgMode.yellow => 'YELLOW',
+        FacecamBgMode.mint => 'MINT',
+      };
+}
+
 extension FacecamShapeLabel on FacecamShape {
   String get label => switch (this) {
         FacecamShape.circle => 'CIRCLE',

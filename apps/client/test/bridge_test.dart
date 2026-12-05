@@ -85,9 +85,11 @@ void main() {
     await tester.tap(find.text('DONE'));
     await tester.pumpAndSettle();
 
-    // Open Cam Studio sheet: verify floating sliders, then switch to Split layout
+    // Open Cam Studio sheet: verify AI BG removal, floating sliders & Split layout
     await tester.tap(find.text('CAM STUDIO'));
     await tester.pumpAndSettle();
+    expect(find.text('REMOVE BACKGROUND (AI)'), findsOneWidget);
+    expect(find.text('CUTOUT'), findsOneWidget);
     expect(find.text('ROTASI WEBCAM'), findsOneWidget);
     expect(find.text('WEBCAM SIZE'), findsOneWidget);
     expect(find.text('↖ KIRI ATAS'), findsOneWidget);
@@ -100,6 +102,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('DONE'));
     await tester.pumpAndSettle();
+
+    // Open Live Chat studio sheet and test Neobrutalism chat overlay
+    await tester.tap(find.text('CHAT'));
+    await tester.pumpAndSettle();
+    expect(find.text('LIVE CHAT OVERLAY'), findsOneWidget);
+    await tester.tap(find.text('+ TEST CHAT'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('DONE'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('DONE'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('budi_gaming'), findsOneWidget);
 
     // Open Audio Mixer sheet and verify real-time mic VU meter widget
     await tester.tap(find.text('AUDIO'));

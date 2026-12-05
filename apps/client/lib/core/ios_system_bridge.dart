@@ -24,6 +24,22 @@ class MicLevelSample {
   final bool active;
 }
 
+class SegmentedCameraInfo {
+  const SegmentedCameraInfo({
+    required this.ok,
+    this.textureId,
+    this.width = 540,
+    this.height = 960,
+    this.reason,
+  });
+
+  final bool ok;
+  final int? textureId;
+  final double width;
+  final double height;
+  final String? reason;
+}
+
 /// Native iOS system integration for TikTok Live ReplayKit audio mixing (F-24),
 /// hardware mic gain, rear LED camera torch/flash, screen wakelock, app support
 /// storage path, and native iOS Bonjour (`NetServiceBrowser`) discovery (F-09).
@@ -126,6 +142,68 @@ class IosSystemBridge {
     try {
       if (Platform.isIOS) {
         await _channel.invokeMethod<bool>('stopMicMeter');
+      }
+    } catch (_) {}
+  }
+
+  /// Start native iOS Apple Vision person segmentation camera (`FlutterTexture`).
+  static Future<SegmentedCameraInfo> startSegmentedCamera({
+    required bool front,
+    required bool mirrored,
+    required String bgMode,
+  }) async {
+    try {
+      if (Platform.isIOS) {
+        final raw = await _channel.invokeMapMethod<String, dynamic>(
+          'startSegmentedCamera',
+          <String, dynamic>{
+            'front': front,
+            'mirrored': mirrored,
+            'bgMode': bgMode,
+          },
+        );
+        if (raw != null) {
+          return SegmentedCameraInfo(
+            ok: (raw['ok'] as bool?) ?? false,
+            textureId: (raw['textureId'] as num?)?.toInt(),
+            width: (raw['width'] as num?)?.toDouble() ?? 540,
+            height: (raw['height'] as num?)?.toDouble() ?? 960,
+            reason: raw['reason'] as String?,
+          );
+        }
+      }
+    } catch (e) {
+      return SegmentedCameraInfo(ok: false, reason: '$e');
+    }
+    return const SegmentedCameraInfo(
+      ok: false,
+      reason: 'Remove Background native tersedia di iOS 15+.',
+    );
+  }
+
+  static Future<void> updateSegmentedCamera({
+    bool? front,
+    bool? mirrored,
+    String? bgMode,
+  }) async {
+    try {
+      if (Platform.isIOS) {
+        await _channel.invokeMethod<bool>(
+          'updateSegmentedCamera',
+          <String, dynamic>{
+            'front': ?front,
+            'mirrored': ?mirrored,
+            'bgMode': ?bgMode,
+          },
+        );
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> stopSegmentedCamera() async {
+    try {
+      if (Platform.isIOS) {
+        await _channel.invokeMethod<bool>('stopSegmentedCamera');
       }
     } catch (_) {}
   }
