@@ -2,20 +2,22 @@ import 'package:flutter/material.dart';
 
 import 'brutal_tokens.dart';
 
-/// Solid card, 3px black stroke, hard offset shadow. Blur radius always 0.
+/// Flat, zero-overdraw surface card with a crisp 1px border (no heavy shadow).
 class BrutalCard extends StatelessWidget {
   const BrutalCard({
     super.key,
     required this.child,
     this.color = BrutalColors.white,
-    this.padding = const EdgeInsets.all(16),
-    this.stroke = BrutalTokens.stroke,
+    this.borderColor,
+    this.padding = const EdgeInsets.all(14),
+    this.stroke = BrutalTokens.thin,
     this.shadows,
     this.onTap,
   });
 
   final Widget child;
   final Color color;
+  final Color? borderColor;
   final EdgeInsetsGeometry padding;
   final double stroke;
   final List<BoxShadow>? shadows;
@@ -23,24 +25,32 @@ class BrutalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDarkSurface = color.computeLuminance() < 0.2;
+    final resolvedBorder = borderColor ??
+        (isDarkSurface ? BrutalColors.stageBorder : BrutalColors.borderSubtle);
     final box = DecoratedBox(
       decoration: BoxDecoration(
         color: color,
-        border: Border.all(color: BrutalColors.ink, width: stroke),
+        border: Border.all(color: resolvedBorder, width: stroke),
         borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
-        boxShadow: shadows ?? BrutalTokens.elevated,
+        boxShadow: shadows,
       ),
       child: Padding(padding: padding, child: child),
     );
     if (onTap == null) return box;
     return Semantics(
       button: true,
-      child: GestureDetector(onTap: onTap, child: box),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: box,
+      ),
     );
   }
 }
 
-/// Mechanical button: translate(2,2) + shrink shadow while pressed (80ms).
+/// Zero-overhead flat button (no per-button AnimatedContainer/Matrix4/BoxShadow).
+/// Keeps crisp tactile press feedback at 60 FPS even with many buttons mounted.
 class BrutalButton extends StatefulWidget {
   const BrutalButton({
     super.key,
@@ -50,6 +60,7 @@ class BrutalButton extends StatefulWidget {
     this.icon,
     this.expanded = false,
     this.small = false,
+    this.dark = false,
   });
 
   final String label;
@@ -58,6 +69,7 @@ class BrutalButton extends StatefulWidget {
   final IconData? icon;
   final bool expanded;
   final bool small;
+  final bool dark;
 
   @override
   State<BrutalButton> createState() => _BrutalButtonState();
@@ -72,97 +84,129 @@ class _BrutalButtonState extends State<BrutalButton> {
 
   @override
   Widget build(BuildContext context) {
+    final bg = widget.dark ? widget.variant.darkColor : widget.variant.color;
+    final fg =
+        widget.dark ? widget.variant.darkForeground : widget.variant.foreground;
+    final isGhost = widget.variant == BrutalVariant.ghost;
+    final borderColor = isGhost
+        ? (widget.dark ? BrutalColors.stageBorder : BrutalColors.borderStrong)
+        : bg;
+    final hasLabel = widget.label.isNotEmpty;
+
     final content = Row(
       mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (widget.icon != null) ...[
-          Icon(widget.icon, size: widget.small ? 16 : 20, color: BrutalColors.ink),
-          const SizedBox(width: 8),
+          Icon(widget.icon, size: widget.small ? 15 : 18, color: fg),
+          if (hasLabel) SizedBox(width: widget.small ? 5 : 7),
         ],
-        Text(
-          widget.label.toUpperCase(),
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontSize: widget.small ? 12 : 14,
-              ),
-        ),
+        if (hasLabel)
+          Text(
+            widget.label.toUpperCase(),
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontSize: widget.small ? 11.5 : 13.5,
+                  color: fg,
+                  letterSpacing: 0.35,
+                ),
+          ),
       ],
     );
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTapDown: (_) => _setPressed(true),
       onTapUp: (_) => _setPressed(false),
       onTapCancel: () => _setPressed(false),
       onTap: widget.onPressed,
-      child: AnimatedContainer(
-        duration: BrutalTokens.pressDuration,
-        transform: _pressed
-            ? Matrix4.translationValues(
-                BrutalTokens.pressOffset.dx, BrutalTokens.pressOffset.dy, 0)
-            : Matrix4.identity(),
-        decoration: BoxDecoration(
-          color: widget.variant.color,
-          border: Border.all(color: BrutalColors.ink, width: BrutalTokens.stroke),
-          borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
-          boxShadow: _pressed
-              ? const [
-                  BoxShadow(
-                    offset: BrutalTokens.pressOffset,
-                    color: BrutalColors.ink,
-                    blurRadius: 0,
-                  ),
-                ]
-              : BrutalTokens.elevated,
+      child: Opacity(
+        opacity: _pressed ? 0.72 : 1.0,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: bg,
+            border: Border.all(color: borderColor, width: BrutalTokens.thin),
+            borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.small ? (hasLabel ? 10 : 9) : 14,
+              vertical: widget.small ? 7 : 11,
+            ),
+            child: content,
+          ),
         ),
-        padding: EdgeInsets.symmetric(
-          horizontal: widget.small ? 10 : 16,
-          vertical: widget.small ? 8 : 13,
-        ),
-        child: content,
       ),
     );
   }
 }
 
-/// Compact monospace status sticker.
+/// Compact monospace status pill with subtle tinted background & crisp text.
 class BrutalBadge extends StatelessWidget {
   const BrutalBadge({
     super.key,
     required this.label,
     this.color = BrutalColors.paperAlt,
-    this.textColor = BrutalColors.ink,
+    this.textColor,
+    this.icon,
     this.small = false,
   });
 
   final String label;
   final Color color;
-  final Color textColor;
+  final Color? textColor;
+  final IconData? icon;
   final bool small;
+
+  Color _resolvedTextColor() {
+    if (textColor != null) return textColor!;
+    return color.computeLuminance() < 0.38
+        ? BrutalColors.white
+        : BrutalColors.ink;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: small ? 6 : 9, vertical: 4),
+    final fg = _resolvedTextColor();
+    final isDark = color.computeLuminance() < 0.25;
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: color,
-        border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
+        border: Border.all(
+          color: isDark
+              ? BrutalColors.stageBorder
+              : BrutalColors.ink.withValues(alpha: 0.14),
+          width: BrutalTokens.thin,
+        ),
         borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
       ),
-      child: Text(
-        label.toUpperCase(),
-        style: BrutalTokens.mono.copyWith(
-          fontSize: small ? 10 : 11,
-          color: textColor,
-          letterSpacing: 0.4,
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: small ? 7 : 9,
+          vertical: small ? 3 : 4,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: small ? 11 : 13, color: fg),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label.toUpperCase(),
+              style: BrutalTokens.mono.copyWith(
+                fontSize: small ? 10.5 : 11.5,
+                color: fg,
+                letterSpacing: 0.3,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
-/// Bottom sheet with solid paper, thick top border and zero blur.
-/// Optional [maxHeightFraction] (e.g. `0.48`) keeps the top half of a compact
-/// screen visible in real time while adjusting live sliders.
+/// Clean bottom sheet with 1px top divider, keyboard inset support, and zero blur.
 Future<T?> showBrutalSheet<T>({
   required BuildContext context,
   required Widget child,
@@ -173,9 +217,10 @@ Future<T?> showBrutalSheet<T>({
     context: context,
     backgroundColor: BrutalColors.paper,
     isScrollControlled: true,
-    barrierColor: scrim ? Colors.black38 : Colors.transparent,
-    shape: const Border(
-      top: BorderSide(color: BrutalColors.ink, width: BrutalTokens.heavy),
+    barrierColor: scrim ? Colors.black45 : Colors.transparent,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+      side: BorderSide(color: BrutalColors.borderStrong, width: 1),
     ),
     builder: (sheetContext) {
       final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
@@ -201,13 +246,13 @@ Future<T?> showBrutalSheet<T>({
   );
 }
 
-/// Square-thumb slider for audio mixing, webcam sizing, and screen positioning.
+/// Clean high-contrast slider for audio mixing, webcam sizing, and screen controls.
 class BrutalSlider extends StatelessWidget {
   const BrutalSlider({
     super.key,
     required this.value,
     required this.onChanged,
-    this.color = BrutalColors.yellow,
+    this.color = BrutalColors.ink,
     this.label,
     this.valueLabel,
   });
@@ -234,7 +279,9 @@ class BrutalSlider extends StatelessWidget {
                   Flexible(
                     child: Text(
                       label!.toUpperCase(),
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontSize: 12.5,
+                          ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -249,8 +296,9 @@ class BrutalSlider extends StatelessWidget {
           ),
         LayoutBuilder(
           builder: (context, constraints) {
-            const thumb = 26.0;
-            final max = (constraints.maxWidth - thumb).clamp(1.0, double.infinity);
+            const thumb = 22.0;
+            final max =
+                (constraints.maxWidth - thumb).clamp(1.0, double.infinity);
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onHorizontalDragUpdate: (details) {
@@ -262,25 +310,24 @@ class BrutalSlider extends StatelessWidget {
                 onChanged(next.clamp(0.0, 1.0));
               },
               child: SizedBox(
-                height: thumb + 8,
+                height: thumb + 10,
                 child: Stack(
                   alignment: Alignment.centerLeft,
                   children: [
                     Container(
-                      height: 12,
+                      height: 6,
                       decoration: BoxDecoration(
-                        color: BrutalColors.paperAlt,
-                        border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
-                        borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
+                        color: BrutalColors.borderSubtle,
+                        borderRadius: BorderRadius.circular(3),
                       ),
                     ),
                     Container(
-                      height: 12,
-                      width: (clamped * max + thumb / 2).clamp(0.0, constraints.maxWidth),
+                      height: 6,
+                      width: (clamped * max + thumb / 2)
+                          .clamp(0.0, constraints.maxWidth),
                       decoration: BoxDecoration(
                         color: color,
-                        border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
-                        borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
+                        borderRadius: BorderRadius.circular(3),
                       ),
                     ),
                     Positioned(
@@ -289,16 +336,9 @@ class BrutalSlider extends StatelessWidget {
                         width: thumb,
                         height: thumb,
                         decoration: BoxDecoration(
-                          color: color,
-                          border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
-                          borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
-                          boxShadow: const [
-                            BoxShadow(
-                              offset: Offset(2, 2),
-                              color: BrutalColors.ink,
-                              blurRadius: 0,
-                            ),
-                          ],
+                          color: BrutalColors.white,
+                          border: Border.all(color: color, width: 2.5),
+                          borderRadius: BorderRadius.circular(6),
                         ),
                       ),
                     ),
@@ -313,13 +353,13 @@ class BrutalSlider extends StatelessWidget {
   }
 }
 
-/// Real-time segmented Neobrutalism VU / microphone level meter (0-blur).
+/// Real-time segmented VU / microphone level meter (zero-blur).
 class BrutalLevelMeter extends StatelessWidget {
   const BrutalLevelMeter({
     super.key,
     required this.level,
     required this.db,
-    required this.active,
+    this.active = true,
     this.segments = 18,
   });
 
@@ -332,6 +372,7 @@ class BrutalLevelMeter extends StatelessWidget {
   Widget build(BuildContext context) {
     final clamped = level.clamp(0.0, 1.0);
     final litCount = active ? (clamped * segments).round() : 0;
+    final dbLabel = active ? '${db.toStringAsFixed(0)} dB' : 'IDLE';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -340,28 +381,34 @@ class BrutalLevelMeter extends StatelessWidget {
           children: [
             Text(
               'MIC LEVEL REAL-TIME',
-              style: Theme.of(context).textTheme.titleMedium,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontSize: 12.5,
+                  ),
             ),
             BrutalBadge(
-              label: active ? '${db.toStringAsFixed(0)} DB' : 'INACTIVE',
+              label: dbLabel,
               color: !active
                   ? BrutalColors.paperAlt
-                  : clamped > 0.82
-                      ? BrutalColors.magenta
-                      : clamped > 0.55
-                          ? BrutalColors.yellow
-                          : BrutalColors.mint,
+                  : (clamped > 0.85
+                      ? BrutalColors.dangerSoft
+                      : BrutalColors.mintSoft),
+              textColor: !active
+                  ? BrutalColors.inkMuted
+                  : (clamped > 0.85
+                      ? BrutalColors.dangerInk
+                      : BrutalColors.mintInk),
               small: true,
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Container(
-          height: 26,
+          height: 20,
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-            color: BrutalColors.ink,
-            border: Border.all(color: BrutalColors.ink, width: BrutalTokens.thin),
+            color: BrutalColors.stageSurface,
+            border: Border.all(
+                color: BrutalColors.borderStrong, width: BrutalTokens.thin),
             borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
           ),
           child: Row(
@@ -371,17 +418,17 @@ class BrutalLevelMeter extends StatelessWidget {
                   child: Container(
                     decoration: BoxDecoration(
                       color: i < litCount
-                          ? (i >= (segments * 0.82).floor()
-                              ? BrutalColors.magenta
-                              : i >= (segments * 0.60).floor()
+                          ? (i >= segments - 3
+                              ? BrutalColors.danger
+                              : (i >= segments - 6
                                   ? BrutalColors.yellow
-                                  : BrutalColors.mint)
-                          : const Color(0xFF26262C),
-                      borderRadius: const BorderRadius.all(Radius.circular(1)),
+                                  : BrutalColors.mint))
+                          : const Color(0xFF27272A),
+                      borderRadius: BorderRadius.circular(1.5),
                     ),
                   ),
                 ),
-                if (i + 1 < segments) const SizedBox(width: 2),
+                if (i < segments - 1) const SizedBox(width: 2),
               ],
             ],
           ),
@@ -391,49 +438,86 @@ class BrutalLevelMeter extends StatelessWidget {
   }
 }
 
-/// Hard binary switch: STREAM LOCK <-> REMOTE MODE, CAM ON <-> CAM OFF.
+/// Crisp segmented mode switcher (works on both light sheets and dark Stage HUD).
 class BrutalToggle extends StatelessWidget {
   const BrutalToggle({
     super.key,
     required this.value,
+    required this.onChanged,
     required this.onLabel,
     required this.offLabel,
-    required this.onChanged,
-    this.onColor = BrutalColors.blue,
-    this.offColor = BrutalColors.mint,
+    this.dark = false,
   });
 
   final bool value;
+  final ValueChanged<bool> onChanged;
   final String onLabel;
   final String offLabel;
-  final ValueChanged<bool> onChanged;
-  final Color onColor;
-  final Color offColor;
+  final bool dark;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: BrutalButton(
-            label: offLabel,
-            small: true,
-            expanded: true,
-            variant: value ? BrutalVariant.ghost : BrutalVariant.mint,
-            onPressed: () => onChanged(false),
+    final trackBg = dark ? BrutalColors.stageRaised : BrutalColors.paperAlt;
+    final border = dark ? BrutalColors.stageBorder : BrutalColors.borderSubtle;
+    final activeBg = dark ? BrutalColors.white : BrutalColors.ink;
+    final activeFg = dark ? BrutalColors.ink : BrutalColors.white;
+    final inactiveFg = dark ? BrutalColors.stageMuted : BrutalColors.inkMuted;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: trackBg,
+        border: Border.all(color: border, width: BrutalTokens.thin),
+        borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            _segment(context, offLabel, !value, activeBg, activeFg, inactiveFg,
+                () => onChanged(false)),
+            const SizedBox(width: 3),
+            _segment(context, onLabel, value, activeBg, activeFg, inactiveFg,
+                () => onChanged(true)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _segment(
+    BuildContext context,
+    String label,
+    bool active,
+    Color activeBg,
+    Color activeFg,
+    Color inactiveFg,
+    VoidCallback onTap,
+  ) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: active ? activeBg : Colors.transparent,
+            borderRadius: const BorderRadius.all(BrutalTokens.radiusBadge),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+            child: Text(
+              label.toUpperCase(),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontSize: 11.5,
+                    color: active ? activeFg : inactiveFg,
+                    letterSpacing: 0.3,
+                  ),
+            ),
           ),
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: BrutalButton(
-            label: onLabel,
-            small: true,
-            expanded: true,
-            variant: value ? BrutalVariant.blue : BrutalVariant.ghost,
-            onPressed: () => onChanged(true),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

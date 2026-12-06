@@ -179,12 +179,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('ZOOM +'));
     await tester.pump();
-    expect(find.text('1.5×'), findsOneWidget);
-    await tester.ensureVisible(find.text('ZOOM −'));
+    expect(find.text('1.5X'), findsOneWidget);
+    await tester.ensureVisible(find.text('ZOOM -'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('ZOOM −'));
+    await tester.tap(find.text('ZOOM -'));
     await tester.pump();
-    expect(find.text('1.0×'), findsOneWidget);
+    expect(find.text('1.0X'), findsOneWidget);
 
     // Open OS Quick Keys and send ESC + COPY
     await tester.tap(find.text('KEYS'));
@@ -198,7 +198,7 @@ void main() {
     // Open Virtual Trackpad drawer
     await tester.tap(find.text('PAD'));
     await tester.pumpAndSettle();
-    expect(find.text('VIRTUAL TRACKPAD & MOUSE'), findsOneWidget);
+    expect(find.text('VIRTUAL TRACKPAD'), findsOneWidget);
 
     // Open Virtual Keyboard and verify LIVE diff typing + DRAFT mode + Backspace
     await tester.tap(find.text('KEYB'));
@@ -207,8 +207,8 @@ void main() {
     await tester.enterText(find.byType(TextField), ' hi');
     await tester.pump();
     expect(spy.log, contains('text:hi'));
-    await tester.tap(find.text('⌫'));
-    await tester.tap(find.text('↵'));
+    await tester.tap(find.byIcon(Icons.backspace_outlined));
+    await tester.tap(find.byIcon(Icons.keyboard_return));
     await tester.pump();
     expect(spy.log, contains('shortcut:backspace'));
     expect(spy.log, contains('shortcut:enter'));
@@ -221,7 +221,7 @@ void main() {
     await tester.tap(find.text('KIRIM'));
     await tester.pump();
     expect(spy.log, contains('text:tes draft'));
-    await tester.tap(find.text('✕'));
+    await tester.tap(find.byIcon(Icons.close));
     await tester.pumpAndSettle();
 
     // Test Remote Clean Mode button hides dock, and top-right long-press restores it

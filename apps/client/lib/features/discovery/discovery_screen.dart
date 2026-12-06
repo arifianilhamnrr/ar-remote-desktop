@@ -14,10 +14,11 @@ import '../settings/settings_screen.dart';
 import '../stage/stage_screen.dart';
 import 'qr_scanner_screen.dart';
 
-/// Layar 1 — Radar & Host Discovery (docs/DESIGN.md).
+/// Layar 1 — Local Host Discovery & Connection.
 ///
-/// Supports 1-step QR scan (auto-pair + instant mirror), mDNS LAN auto-radar
-/// with 6-digit PIN modal, and manual IP fallback.
+/// Clean, flat, zero-emoji utility screen designed for compact phones:
+/// 1-step QR scan, mDNS/Bonjour local device list with permanent password or
+/// 6-digit PIN login (with remember-password support), and Manual IP connect.
 class DiscoveryScreen extends StatefulWidget {
   const DiscoveryScreen({
     super.key,
@@ -28,6 +29,7 @@ class DiscoveryScreen extends StatefulWidget {
   });
 
   final HealthReportDto health;
+
   /// Injectable in widget tests so no native library is required.
   final TelemetryDto? loopback;
   final bool? protocolOk;
@@ -88,11 +90,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _bannerError = null;
     });
     try {
-      // On iOS, native Bonjour (NetServiceBrowser via mDNSResponder) works
-      // without Apple's restricted raw multicast entitlement. On other OSes,
-      // Rust `mdns-sd` handles LAN discovery.
-      final iosDevices = await IosSystemBridge.discoverBonjourHosts(timeoutMs: 2500);
-      final devices = iosDevices ?? await RustBridge.discoverHosts(timeoutMs: 2500);
+      final iosDevices =
+          await IosSystemBridge.discoverBonjourHosts(timeoutMs: 2200);
+      final devices =
+          iosDevices ?? await RustBridge.discoverHosts(timeoutMs: 2200);
       if (!mounted) return;
       setState(() {
         _devices = devices;
@@ -102,7 +103,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (!mounted) return;
       setState(() {
         _discovering = false;
-        _bannerError = 'mDNS scan error: $error';
+        _bannerError = 'Scan mDNS gagal: $error';
       });
     }
   }
@@ -119,7 +120,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   bool get _supportsCameraQr =>
       Platform.isIOS || Platform.isAndroid || Platform.isMacOS;
 
-  /// 1-step QR flow: Scan QR -> POST /pair/qr (using QR secret token) -> open Live Stage.
+  /// 1-step QR flow: Scan QR -> POST /pair/qr -> open Live Stage.
   Future<void> _scanAndConnect() async {
     if (!_supportsCameraQr) {
       _openManualModal();
@@ -164,7 +165,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (!mounted) return;
       setState(() {
         _pairing = false;
-        _bannerError = 'QR Pair gagal: $error\nPastikan iPhone & laptop di Wi-Fi yang sama dan QR belum expired.';
+        _bannerError =
+            'QR Pair gagal: $error. Pastikan HP dan laptop di jaringan yang sama.';
       });
     }
   }
@@ -202,7 +204,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         builder: (sheetCtx, setSheetState) {
           final secretLen = pinController.text.trim().length;
           return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -210,38 +212,40 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        'CONNECT $hostName',
-                        style: Theme.of(context).textTheme.titleLarge,
-                        overflow: TextOverflow.ellipsis,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            hostName,
+                            style: Theme.of(context).textTheme.titleLarge,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$ip:$port',
+                            style: BrutalTokens.mono.copyWith(
+                              fontSize: 12,
+                              color: BrutalColors.inkMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    BrutalButton(
-                      label: '✕',
-                      small: true,
-                      variant: BrutalVariant.ghost,
+                    IconButton(
                       onPressed: () => Navigator.pop(sheetCtx),
+                      icon: const Icon(Icons.close, size: 20),
+                      color: BrutalColors.inkMuted,
                     ),
                   ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Password tetap atau PIN 6-digit',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontSize: 13,
+                      ),
                 ),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    BrutalBadge(
-                        label: '$ip:$port', color: BrutalColors.blue, small: true),
-                    BrutalBadge(
-                      label: secretLen >= 4 ? 'SIAP CONNECT' : 'MIN 4 KARAKTER',
-                      color: secretLen >= 4
-                          ? BrutalColors.mint
-                          : BrutalColors.yellow,
-                      small: true,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
                 TextField(
                   controller: pinController,
                   obscureText: obscureSecret,
@@ -253,64 +257,92 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     LengthLimitingTextInputFormatter(64),
                   ],
                   autofocus: _savedPassword.isEmpty,
-                  textAlign: TextAlign.center,
                   style: BrutalTokens.mono.copyWith(
-                    fontSize: 22,
-                    letterSpacing: 4,
+                    fontSize: 18,
+                    letterSpacing: 2,
+                    color: BrutalColors.ink,
                   ),
                   onChanged: (_) => setSheetState(() {}),
                   onSubmitted: (_) => submitSecret(sheetCtx),
                   decoration: InputDecoration(
-                    labelText: 'PASSWORD TETAP / PIN 6-DIGIT',
-                    hintText: 'Contoh: 2743426 atau PIN 6 digit',
+                    hintText: 'Masukkan password (mis. 2743426) atau PIN',
+                    hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontSize: 13,
+                        ),
                     filled: true,
                     fillColor: BrutalColors.white,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
                     suffixIcon: IconButton(
                       icon: Icon(
-                        obscureSecret ? Icons.visibility : Icons.visibility_off,
-                        color: BrutalColors.ink,
+                        obscureSecret
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 20,
+                        color: BrutalColors.inkMuted,
                       ),
                       onPressed: () =>
                           setSheetState(() => obscureSecret = !obscureSecret),
                     ),
-                    border: const OutlineInputBorder(
-                      borderSide: BorderSide(
-                          color: BrutalColors.ink, width: BrutalTokens.stroke),
+                    enabledBorder: const OutlineInputBorder(
+                      borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
+                      borderSide:
+                          BorderSide(color: BrutalColors.borderStrong, width: 1),
+                    ),
+                    focusedBorder: const OutlineInputBorder(
+                      borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
+                      borderSide: BorderSide(color: BrutalColors.ink, width: 1.5),
                     ),
                   ),
                 ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    BrutalButton(
-                      label: rememberPassword
-                          ? '✓ INGAT PASSWORD'
-                          : 'INGAT PASSWORD',
-                      small: true,
-                      variant: rememberPassword
-                          ? BrutalVariant.primary
-                          : BrutalVariant.ghost,
-                      onPressed: () => setSheetState(
+                    SizedBox(
+                      height: 28,
+                      width: 28,
+                      child: Checkbox(
+                        value: rememberPassword,
+                        activeColor: BrutalColors.ink,
+                        onChanged: (v) => setSheetState(
+                            () => rememberPassword = v ?? true),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => setSheetState(
                           () => rememberPassword = !rememberPassword),
+                      child: Text(
+                        'Ingat password di HP ini',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: BrutalColors.ink,
+                            ),
+                      ),
                     ),
                     const Spacer(),
                     if (pinController.text.isNotEmpty)
-                      BrutalButton(
-                        label: 'HAPUS',
-                        small: true,
-                        variant: BrutalVariant.ghost,
+                      TextButton(
                         onPressed: () {
                           pinController.clear();
                           _persistSavedPassword('');
                           setSheetState(() {});
                         },
+                        style: TextButton.styleFrom(
+                          foregroundColor: BrutalColors.inkMuted,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('Hapus'),
                       ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 BrutalButton(
-                  label: 'CONNECT & MIRROR →',
-                  variant: BrutalVariant.mint,
+                  label: secretLen >= 4 ? 'Connect' : 'Min 4 Karakter',
+                  variant: secretLen >= 4
+                      ? BrutalVariant.primary
+                      : BrutalVariant.ghost,
                   expanded: true,
                   onPressed: () => submitSecret(sheetCtx),
                 ),
@@ -331,7 +363,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       context: context,
       child: Builder(
         builder: (sheetCtx) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -339,84 +371,144 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('MANUAL IP CONNECT',
+                  Text('Manual IP Connect',
                       style: Theme.of(context).textTheme.titleLarge),
-                  BrutalButton(
-                    label: '✕',
-                    small: true,
-                    variant: BrutalVariant.ghost,
+                  IconButton(
                     onPressed: () => Navigator.pop(sheetCtx),
+                    icon: const Icon(Icons.close, size: 20),
+                    color: BrutalColors.inkMuted,
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
+              Text(
+                'Alamat IP atau Pair URI',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontSize: 13),
+              ),
+              const SizedBox(height: 6),
               TextField(
                 controller: ipController,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.next,
                 autofocus: true,
+                style: BrutalTokens.mono.copyWith(fontSize: 14),
                 decoration: const InputDecoration(
-                  labelText: 'LAPTOP IP (atau paste PAIR URI)',
-                  hintText: '192.168.0.101',
+                  hintText: '192.168.0.101 atau arremote://pair?...',
                   filled: true,
                   fillColor: BrutalColors.white,
-                  border: OutlineInputBorder(
-                    borderSide: BorderSide(
-                        color: BrutalColors.ink, width: BrutalTokens.stroke),
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
+                    borderSide:
+                        BorderSide(color: BrutalColors.borderStrong, width: 1),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
+                    borderSide: BorderSide(color: BrutalColors.ink, width: 1.5),
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      controller: portController,
-                      keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                        labelText: 'PORT',
-                        filled: true,
-                        fillColor: BrutalColors.white,
-                        border: OutlineInputBorder(
-                          borderSide: BorderSide(
-                              color: BrutalColors.ink,
-                              width: BrutalTokens.stroke),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Port',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontSize: 13),
                         ),
-                      ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: portController,
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.next,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          style: BrutalTokens.mono.copyWith(fontSize: 14),
+                          decoration: const InputDecoration(
+                            filled: true,
+                            fillColor: BrutalColors.white,
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 11),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius:
+                                  BorderRadius.all(BrutalTokens.radiusCard),
+                              borderSide: BorderSide(
+                                  color: BrutalColors.borderStrong, width: 1),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius:
+                                  BorderRadius.all(BrutalTokens.radiusCard),
+                              borderSide:
+                                  BorderSide(color: BrutalColors.ink, width: 1.5),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     flex: 2,
-                    child: TextField(
-                      controller: pinController,
-                      keyboardType: TextInputType.visiblePassword,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      textInputAction: TextInputAction.done,
-                      inputFormatters: [
-                        LengthLimitingTextInputFormatter(64),
-                      ],
-                      decoration: const InputDecoration(
-                        labelText: 'PASSWORD / PIN',
-                        hintText: '2743426 atau PIN',
-                        filled: true,
-                        fillColor: BrutalColors.white,
-                        border: OutlineInputBorder(
-                          borderSide: BorderSide(
-                              color: BrutalColors.ink,
-                              width: BrutalTokens.stroke),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Password / PIN',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontSize: 13),
                         ),
-                      ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: pinController,
+                          keyboardType: TextInputType.visiblePassword,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textInputAction: TextInputAction.done,
+                          inputFormatters: [
+                            LengthLimitingTextInputFormatter(64),
+                          ],
+                          style: BrutalTokens.mono.copyWith(fontSize: 14),
+                          decoration: const InputDecoration(
+                            hintText: '2743426 atau PIN',
+                            filled: true,
+                            fillColor: BrutalColors.white,
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 11),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius:
+                                  BorderRadius.all(BrutalTokens.radiusCard),
+                              borderSide: BorderSide(
+                                  color: BrutalColors.borderStrong, width: 1),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius:
+                                  BorderRadius.all(BrutalTokens.radiusCard),
+                              borderSide:
+                                  BorderSide(color: BrutalColors.ink, width: 1.5),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
               BrutalButton(
-                label: 'CONNECT & MIRROR →',
+                label: 'Connect',
                 variant: BrutalVariant.primary,
                 expanded: true,
                 onPressed: () async {
@@ -458,6 +550,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       }
                     }
                   } else if (rawInput.isNotEmpty) {
+                    if (pin.length >= 4) {
+                      await _persistSavedPassword(pin);
+                    }
                     await _pairWithPinAndOpen(
                       hostName: rawInput,
                       ip: rawInput,
@@ -509,7 +604,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (!mounted) return;
       setState(() {
         _pairing = false;
-        _bannerError = 'Pair gagal ($ip:$port): $error';
+        _bannerError = 'Gagal terhubung ke $ip:$port ($error)';
       });
     }
   }
@@ -535,12 +630,94 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     );
   }
 
-  Color _osColor(String badge) => switch (badge) {
-        'MACOS' => BrutalColors.blue,
-        'LINUX' || 'CACHYOS' => BrutalColors.mint,
-        'WIN' => BrutalColors.yellow,
-        _ => BrutalColors.paperAlt,
-      };
+  Widget _buildDeviceRow(DeviceDto device) {
+    final ip = device.addresses.isEmpty ? '-' : device.addresses.first;
+    final key = '$ip:${device.port}';
+    final isPaired = _pairedTokens.containsKey(key);
+    final hasUsb = device.addresses.any(WebrtcClient.isUsbHostIp);
+
+    return InkWell(
+      onTap: () {
+        if (device.addresses.isEmpty) return;
+        final cachedToken = _pairedTokens[key];
+        if (cachedToken != null) {
+          _openStage(
+            hostName: device.name,
+            hostIp: ip,
+            hostIps: device.addresses,
+            hostPort: device.port,
+            sessionToken: cachedToken,
+          );
+        } else {
+          _openPinModal(hostName: device.name, ip: ip, port: device.port);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        child: Row(
+          children: [
+            Icon(
+              hasUsb ? Icons.usb : Icons.laptop_mac_outlined,
+              size: 20,
+              color: hasUsb ? BrutalColors.blue : BrutalColors.inkMuted,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          device.name,
+                          style: Theme.of(context).textTheme.titleMedium,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      BrutalBadge(
+                        label: device.osBadge,
+                        color: BrutalColors.paperAlt,
+                        textColor: BrutalColors.inkMuted,
+                        small: true,
+                      ),
+                      if (hasUsb) ...[
+                        const SizedBox(width: 4),
+                        const BrutalBadge(
+                          label: 'USB',
+                          icon: Icons.usb,
+                          color: BrutalColors.blueSoft,
+                          textColor: BrutalColors.blueInk,
+                          small: true,
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '$ip:${device.port}',
+                    style: BrutalTokens.mono.copyWith(
+                      fontSize: 12,
+                      color: BrutalColors.inkMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            BrutalBadge(
+              label: isPaired ? 'Paired' : 'Connect',
+              icon: isPaired ? Icons.check : Icons.chevron_right,
+              color: isPaired ? BrutalColors.mintSoft : BrutalColors.ink,
+              textColor: isPaired ? BrutalColors.mintInk : BrutalColors.white,
+              small: true,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -548,270 +725,229 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('AR // REMOTE', style: Theme.of(context).textTheme.titleLarge),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: BrutalBadge(
-              label: 'v${widget.health.version}',
-              color: BrutalColors.paperAlt,
-              small: true,
+        titleSpacing: 16,
+        title: Row(
+          children: [
+            Text('AR Remote', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(width: 8),
+            Text(
+              'v${widget.health.version}',
+              style: BrutalTokens.mono.copyWith(
+                fontSize: 11.5,
+                color: BrutalColors.inkMuted,
+              ),
             ),
+          ],
+        ),
+        actions: [
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color:
+                      widget.health.ok ? BrutalColors.mint : BrutalColors.danger,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                widget.health.ok ? 'LAN' : 'ERR',
+                style: BrutalTokens.mono.copyWith(
+                  fontSize: 11,
+                  color: BrutalColors.inkMuted,
+                ),
+              ),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 14),
-            child: BrutalBadge(
-              label: widget.health.ok ? 'USB / LAN' : 'CORE ERR',
-              color: widget.health.ok ? BrutalColors.mint : BrutalColors.danger,
-              small: true,
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined, size: 21),
+            color: BrutalColors.ink,
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => SettingsScreen(health: widget.health),
+              ),
             ),
           ),
         ],
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1),
+        ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Hero CTA per docs/DESIGN.md
-            BrutalButton(
-              label: _pairing
-                  ? 'PAIRING TO LAPTOP...'
-                  : (_supportsCameraQr ? '⊞ SCAN QR CODE' : '⊞ PASTE PAIR URI / IP'),
-              icon: _supportsCameraQr ? Icons.qr_code_scanner : Icons.lan,
-              expanded: true,
-              onPressed: () {
-                if (!_pairing) _scanAndConnect();
-              },
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Buka AR Remote Desktop Host di laptop, tekan START, lalu scan QR untuk langsung mirror + facecam.',
-              style: Theme.of(context).textTheme.bodyMedium,
+            // Primary & secondary connection actions on one clean row
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: BrutalButton(
+                    label: _pairing
+                        ? 'Pairing...'
+                        : (_supportsCameraQr ? 'Scan QR' : 'Pair URI'),
+                    icon: _supportsCameraQr
+                        ? Icons.qr_code_scanner
+                        : Icons.link_outlined,
+                    expanded: true,
+                    onPressed: () {
+                      if (!_pairing) _scanAndConnect();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: BrutalButton(
+                    label: 'Manual IP',
+                    icon: Icons.lan_outlined,
+                    variant: BrutalVariant.ghost,
+                    expanded: true,
+                    onPressed: _openManualModal,
+                  ),
+                ),
+              ],
             ),
 
             if (_bannerError != null) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               BrutalCard(
-                color: BrutalColors.orange,
-                child: Text(
-                  _bannerError!,
-                  style: BrutalTokens.mono.copyWith(fontSize: 12),
+                color: BrutalColors.dangerSoft,
+                borderColor: BrutalColors.danger.withValues(alpha: 0.3),
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.error_outline,
+                        size: 17, color: BrutalColors.dangerInk),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _bannerError!,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: BrutalColors.dangerInk,
+                              fontSize: 12.5,
+                            ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
 
-            const SizedBox(height: 12),
-            BrutalCard(
-              color: BrutalColors.paperAlt,
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const BrutalBadge(
-                    label: '⚡ USB',
-                    color: BrutalColors.yellow,
-                    small: true,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Mode Kabel USB (<10ms & 12–20 Mbps): colok kabel ke laptop lalu aktifkan Personal Hotspot (iPhone: USB Only) atau USB Tethering (Android). Host otomatis memprioritaskan rute kabel USB!',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.copyWith(fontSize: 11.5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 22),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('LAPTOP DI WI-FI LOKAL', style: Theme.of(context).textTheme.titleLarge),
-                BrutalButton(
-                  label: _discovering ? 'SCAN...' : 'REFRESH',
-                  icon: Icons.radar,
-                  small: true,
-                  variant: BrutalVariant.blue,
-                  onPressed: () {
-                    if (!_discovering) _discover();
-                  },
+                Text(
+                  'Perangkat Lokal',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                GestureDetector(
+                  onTap: _discovering ? null : _discover,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.refresh,
+                          size: 15,
+                          color: _discovering
+                              ? BrutalColors.inkMuted
+                              : BrutalColors.ink,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _discovering ? 'Memindai...' : 'Refresh',
+                          style:
+                              Theme.of(context).textTheme.labelLarge?.copyWith(
+                                    fontSize: 12.5,
+                                    color: _discovering
+                                        ? BrutalColors.inkMuted
+                                        : BrutalColors.ink,
+                                  ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
 
             if (_devices.isEmpty)
               BrutalCard(
-                color: BrutalColors.paperAlt,
+                color: BrutalColors.white,
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       _discovering
-                          ? 'Mencari laptop di jaringan lokal (mDNS)...'
-                          : 'Belum ada laptop terdeteksi otomatis.',
+                          ? 'Mencari laptop di jaringan lokal...'
+                          : 'Belum ada laptop terdeteksi',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
-                      'Pastikan AR Remote Desktop Host sedang berjalan di Wi-Fi yang sama, atau gunakan tombol SCAN QR CODE di atas.',
+                      'Jalankan AR Remote Desktop Host di laptop lalu tekan START. Hubungkan lewat daftar ini (pakai password tetap), Scan QR, atau Manual IP.',
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ],
                 ),
               )
             else
-              Column(
-                children: [
-                  for (final device in _devices)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: BrutalCard(
-                        color: BrutalColors.white,
-                        onTap: () {
-                          if (device.addresses.isEmpty) return;
-                          final ip = device.addresses.first;
-                          final cachedToken = _pairedTokens['$ip:${device.port}'];
-                          if (cachedToken != null) {
-                            _openStage(
-                              hostName: device.name,
-                              hostIp: ip,
-                              hostIps: device.addresses,
-                              hostPort: device.port,
-                              sessionToken: cachedToken,
-                            );
-                          } else {
-                            _openPinModal(
-                              hostName: device.name,
-                              ip: ip,
-                              port: device.port,
-                            );
-                          }
-                        },
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      BrutalBadge(
-                                        label: device.osBadge,
-                                        color: _osColor(device.osBadge),
-                                        small: true,
-                                      ),
-                                      if (device.addresses.any(WebrtcClient.isUsbHostIp)) ...[
-                                        const SizedBox(width: 6),
-                                        const BrutalBadge(
-                                          label: '⚡ USB',
-                                          color: BrutalColors.yellow,
-                                          small: true,
-                                        ),
-                                      ],
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          device.name,
-                                          style: Theme.of(context).textTheme.titleMedium,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    '${device.addresses.isEmpty ? "-" : device.addresses.first}:${device.port}',
-                                    style: BrutalTokens.mono.copyWith(fontSize: 12),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            BrutalBadge(
-                              label: _pairedTokens.containsKey(
-                                      '${device.addresses.isEmpty ? "" : device.addresses.first}:${device.port}')
-                                  ? 'PAIRED ✓'
-                                  : 'CONNECT →',
-                              color: _pairedTokens.containsKey(
-                                      '${device.addresses.isEmpty ? "" : device.addresses.first}:${device.port}')
-                                  ? BrutalColors.mint
-                                  : BrutalColors.yellow,
-                              small: true,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+              BrutalCard(
+                color: BrutalColors.white,
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < _devices.length; i++) ...[
+                      _buildDeviceRow(_devices[i]),
+                      if (i < _devices.length - 1) const Divider(height: 1),
+                    ],
+                  ],
+                ),
               ),
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
+            // Single quiet USB wired connection tip (no duplicate loud boxes)
             BrutalCard(
               color: BrutalColors.paperAlt,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const BrutalBadge(
-                    label: '⚡ USB',
-                    color: BrutalColors.yellow,
-                    small: true,
+                  const Padding(
+                    padding: EdgeInsets.only(top: 1),
+                    child: Icon(Icons.usb, size: 16, color: BrutalColors.inkMuted),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Mode Kabel USB (<10ms & 12–20 Mbps): colok kabel ke laptop lalu aktifkan Personal Hotspot (iPhone: USB Only) atau USB Tethering (Android). Host otomatis memprioritaskan rute kabel USB!',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.copyWith(fontSize: 11.5),
+                      'Koneksi kabel USB (<10 ms, 12-20 Mbps): colok kabel lalu aktifkan Personal Hotspot (USB Only) atau USB Tethering.',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontSize: 12,
+                          ),
                     ),
                   ),
                 ],
               ),
             ),
+
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: BrutalButton(
-                    label: '+ MANUAL IP',
-                    icon: Icons.lan,
-                    small: true,
-                    expanded: true,
-                    variant: BrutalVariant.ghost,
-                    onPressed: _openManualModal,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: BrutalButton(
-                    label: 'SETTINGS',
-                    icon: Icons.settings,
-                    small: true,
-                    expanded: true,
-                    variant: BrutalVariant.ghost,
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => SettingsScreen(health: widget.health),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
             BrutalButton(
-              label: 'TEST FACECAM STUDIO (OFFLINE)',
-              icon: Icons.face_retouching_natural,
+              label: 'Preview Studio Offline',
+              icon: Icons.videocam_outlined,
               small: true,
               expanded: true,
-              variant: BrutalVariant.mint,
+              variant: BrutalVariant.ghost,
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => StageScreen(telemetry: fallbackTelemetry),

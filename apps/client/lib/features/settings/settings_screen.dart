@@ -12,64 +12,91 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final roundTripOk = RustBridge.protocolRoundTripOk();
     return Scaffold(
-      appBar: AppBar(title: Text('SETTINGS', style: Theme.of(context).textTheme.titleLarge)),
+      appBar: AppBar(
+        title: Text('Settings', style: Theme.of(context).textTheme.titleLarge),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1),
+        ),
+      ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Text('Core Runtime', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
             BrutalCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('RUST CORE', style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 12),
-                  _row(context, 'VERSION', 'v${health.version}'),
-                  _row(context, 'PROTOCOL', 'v${health.protocolVersion}'),
-                  _row(context, 'TARGET OS', health.targetOs),
+                  _row(context, 'Version', 'v${health.version}'),
+                  const Divider(height: 1),
+                  _row(context, 'Protocol', 'v${health.protocolVersion}'),
+                  const Divider(height: 1),
+                  _row(context, 'Target OS', health.targetOs),
+                  const Divider(height: 1),
                   _row(
                     context,
-                    'FONT',
-                    '${BrutalTokens.bodyFont} + ${BrutalTokens.monoFont}',
+                    'Typography',
+                    '${BrutalTokens.bodyFont} / ${BrutalTokens.monoFont}',
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 20),
+            Text('Diagnostics', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
             BrutalCard(
-              color: BrutalColors.paperAlt,
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('VALIDATION', style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 12),
-                  BrutalBadge(
-                    label: RustBridge.protocolRoundTripOk()
-                        ? 'PROTOCOL ROUND-TRIP OK'
-                        : 'PROTOCOL ROUND-TRIP FAIL',
-                    color: RustBridge.protocolRoundTripOk()
-                        ? BrutalColors.mint
-                        : BrutalColors.danger,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Protocol Round-Trip',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: BrutalColors.ink,
+                            ),
+                      ),
+                      BrutalBadge(
+                        label: roundTripOk ? 'Passed' : 'Failed',
+                        icon: roundTripOk ? Icons.check : Icons.error_outline,
+                        color: roundTripOk
+                            ? BrutalColors.mintSoft
+                            : BrutalColors.dangerSoft,
+                        textColor: roundTripOk
+                            ? BrutalColors.mintInk
+                            : BrutalColors.dangerInk,
+                        small: true,
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 12),
                   BrutalButton(
-                    label: 'RUN LOOPBACK TEST',
+                    label: 'Run Loopback Test',
+                    icon: Icons.play_arrow_outlined,
                     small: true,
                     expanded: true,
-                    variant: BrutalVariant.blue,
+                    variant: BrutalVariant.ghost,
                     onPressed: () {
                       final t = RustBridge.loopbackSelfTest();
                       showDialog<void>(
                         context: context,
                         builder: (context) => AlertDialog(
-                          backgroundColor: BrutalColors.paper,
-                          title: Text('LOOPBACK', style: Theme.of(context).textTheme.titleLarge),
+                          backgroundColor: BrutalColors.white,
+                          title: Text('Loopback Test',
+                              style: Theme.of(context).textTheme.titleLarge),
                           content: Text(
-                            'FPS ${t.captureFps.toStringAsFixed(0)} • RTT ${t.rttMs} ms\n'
+                            'FPS ${t.captureFps.toStringAsFixed(0)} · RTT ${t.rttMs} ms\n'
                             'Encoder ${t.encoderBadge}\n'
-                            'In-process test: jaringan & GPU belum diuji.',
-                            style: BrutalTokens.mono,
+                            'In-process check only.',
+                            style: BrutalTokens.mono.copyWith(fontSize: 12.5),
                           ),
                           actions: [
                             BrutalButton(
@@ -93,12 +120,24 @@ class SettingsScreen extends StatelessWidget {
 
   Widget _row(BuildContext context, String label, String value) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodyMedium),
-          Text(value, style: BrutalTokens.mono.copyWith(fontSize: 12)),
+          Text(
+            label,
+            style: Theme.of(context)
+                .textTheme
+                .bodyMedium
+                ?.copyWith(color: BrutalColors.ink),
+          ),
+          Text(
+            value,
+            style: BrutalTokens.mono.copyWith(
+              fontSize: 12,
+              color: BrutalColors.inkMuted,
+            ),
+          ),
         ],
       ),
     );

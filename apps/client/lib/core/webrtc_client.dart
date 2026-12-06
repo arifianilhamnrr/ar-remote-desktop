@@ -55,6 +55,12 @@ class WebrtcClient implements RemoteInputSink {
   MediaStream? _remoteAudioStream;
   MediaStreamTrack? _remoteAudioTrack;
   Timer? _pingTimer;
+  Timer? _inputFlushTimer;
+  double _pendingRelDx = 0.0;
+  double _pendingRelDy = 0.0;
+  int _pendingScrollDx = 0;
+  int _pendingScrollDy = 0;
+  (double, double)? _pendingAbs;
   int _lastPingNonce = 0;
   DateTime? _lastPingSentAt;
   int _latestRttMs = 0;
@@ -88,12 +94,6 @@ class WebrtcClient implements RemoteInputSink {
   }
 
   Future<void> connect() async {
-    try {
-      await WebRTC.initialize(options: const <String, dynamic>{
-        'zeroPlayoutDelay': true,
-        'bypassVoiceProcessing': true,
-      });
-    } catch (_) {}
     await renderer.initialize();
     await IosSystemBridge.configureReplayKitAudio();
 
@@ -363,34 +363,71 @@ class WebrtcClient implements RemoteInputSink {
     });
   }
 
+  void _scheduleInputFlush() {
+    if (_inputFlushTimer != null || _disposed) return;
+    _inputFlushTimer = Timer(const Duration(milliseconds: 16), _flushPendingMotion);
+  }
+
+  void _flushPendingMotion() {
+    _inputFlushTimer?.cancel();
+    _inputFlushTimer = null;
+    if (_disposed) return;
+    final abs = _pendingAbs;
+    if (abs != null) {
+      _pendingAbs = null;
+      _sendInputEvent(
+        <String, dynamic>{
+          'mouse_move_abs': <String, dynamic>{
+            'x': abs.$1.clamp(0.0, 1.0),
+            'y': abs.$2.clamp(0.0, 1.0),
+          },
+        },
+        fast: true,
+      );
+    }
+    if (_pendingRelDx.abs() > 0.0001 || _pendingRelDy.abs() > 0.0001) {
+      final dx = _pendingRelDx.clamp(-1.0, 1.0);
+      final dy = _pendingRelDy.clamp(-1.0, 1.0);
+      _pendingRelDx = 0.0;
+      _pendingRelDy = 0.0;
+      _sendInputEvent(
+        <String, dynamic>{
+          'mouse_move_rel': <String, dynamic>{'dx': dx, 'dy': dy},
+        },
+        fast: true,
+      );
+    }
+    if (_pendingScrollDx != 0 || _pendingScrollDy != 0) {
+      final sx = _pendingScrollDx;
+      final sy = _pendingScrollDy;
+      _pendingScrollDx = 0;
+      _pendingScrollDy = 0;
+      _sendInputEvent(
+        <String, dynamic>{
+          'mouse_scroll': <String, dynamic>{'dx': sx, 'dy': sy},
+        },
+        fast: true,
+      );
+    }
+  }
+
   @override
   void sendMouseMoveAbs(double x, double y) {
-    _sendInputEvent(
-      <String, dynamic>{
-        'mouse_move_abs': <String, dynamic>{
-          'x': x.clamp(0.0, 1.0),
-          'y': y.clamp(0.0, 1.0),
-        },
-      },
-      fast: true,
-    );
+    _pendingAbs = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    _scheduleInputFlush();
   }
 
   @override
   void sendMouseMoveRel(double dx, double dy) {
-    _sendInputEvent(
-      <String, dynamic>{
-        'mouse_move_rel': <String, dynamic>{
-          'dx': dx.clamp(-1.0, 1.0),
-          'dy': dy.clamp(-1.0, 1.0),
-        },
-      },
-      fast: true,
-    );
+    _pendingRelDx += dx;
+    _pendingRelDy += dy;
+    _scheduleInputFlush();
   }
 
   @override
   void sendMouseButton(String button, {required bool down}) {
+    // Always flush any coalesced cursor movement before pressing/releasing a button.
+    _flushPendingMotion();
     _sendInputEvent(<String, dynamic>{
       'mouse_button': <String, dynamic>{
         'button': button,
@@ -415,12 +452,9 @@ class WebrtcClient implements RemoteInputSink {
 
   @override
   void sendMouseScroll(int dx, int dy) {
-    _sendInputEvent(
-      <String, dynamic>{
-        'mouse_scroll': <String, dynamic>{'dx': dx, 'dy': dy},
-      },
-      fast: true,
-    );
+    _pendingScrollDx += dx;
+    _pendingScrollDy += dy;
+    _scheduleInputFlush();
   }
 
   @override
@@ -475,6 +509,7 @@ class WebrtcClient implements RemoteInputSink {
     if (_disposed) return;
     _disposed = true;
     _pingTimer?.cancel();
+    _inputFlushTimer?.cancel();
     try {
       _channel?.sink.add(jsonEncode(const <String, dynamic>{
         'type': 'control',

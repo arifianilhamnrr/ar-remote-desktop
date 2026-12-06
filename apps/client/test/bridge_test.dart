@@ -45,11 +45,11 @@ void main() {
       ),
     ));
 
-    expect(find.text('AR // REMOTE'), findsOneWidget);
-    expect(find.text('⊞ SCAN QR CODE'), findsOneWidget);
-    expect(find.text('LAPTOP DI WI-FI LOKAL'), findsOneWidget);
-    expect(find.text('+ MANUAL IP'), findsOneWidget);
-    expect(find.text('TEST FACECAM STUDIO (OFFLINE)'), findsOneWidget);
+    expect(find.text('AR Remote'), findsOneWidget);
+    expect(find.text('SCAN QR'), findsOneWidget);
+    expect(find.text('Perangkat Lokal'), findsOneWidget);
+    expect(find.text('MANUAL IP'), findsOneWidget);
+    expect(find.text('PREVIEW STUDIO OFFLINE'), findsOneWidget);
   });
 
   testWidgets('stage defaults to stream lock and hides HUD in clean feed mode',
@@ -66,11 +66,15 @@ void main() {
     expect(find.text('SCREEN'), findsOneWidget);
     expect(find.text('CAM ON'), findsOneWidget);
     expect(find.text('PRESETS'), findsOneWidget);
+    await tester.ensureVisible(find.text('FLASH'));
+    await tester.pumpAndSettle();
     expect(find.text('FLASH'), findsOneWidget);
     expect(find.text('FACECAM STUDIO PREVIEW'), findsOneWidget);
     expect(find.textContaining('ENC: SW-FAST'), findsOneWidget);
 
     // Open Screen Mirror studio sheet and verify layout, rotation & size controls
+    await tester.ensureVisible(find.text('SCREEN'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('SCREEN'));
     await tester.pumpAndSettle();
     expect(find.text('SCREEN MIRROR'), findsOneWidget);
@@ -90,13 +94,15 @@ void main() {
     await tester.pumpAndSettle();
 
     // Open Cam Studio sheet: verify AI BG removal, floating sliders & Split layout
+    await tester.ensureVisible(find.text('CAM STUDIO'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('CAM STUDIO'));
     await tester.pumpAndSettle();
     expect(find.text('REMOVE BACKGROUND (AI)'), findsOneWidget);
     expect(find.text('CUTOUT'), findsOneWidget);
     expect(find.text('ROTASI WEBCAM'), findsOneWidget);
     expect(find.text('WEBCAM SIZE'), findsOneWidget);
-    expect(find.text('↖ KIRI ATAS'), findsOneWidget);
+    expect(find.text('KIRI ATAS'), findsOneWidget);
     await tester.ensureVisible(find.text('GAME ATAS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('GAME ATAS'));
@@ -130,6 +136,8 @@ void main() {
     await tester.tap(find.text('DONE'));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('CLEAN'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('CLEAN'));
     await tester.pumpAndSettle();
     expect(find.textContaining('ENC: SW-FAST'), findsNothing);

@@ -1,38 +1,65 @@
 import 'package:flutter/material.dart';
 
-/// Neobrutalism design tokens — lihat docs/DESIGN.md.
+/// Refined precision design tokens — flat surfaces, disciplined color budget,
+/// crisp tabular figures, zero blur, and zero heavy shadow overdraw.
 class BrutalColors {
-  static const paper = Color(0xFFFFFDF5);
-  static const paperAlt = Color(0xFFF3EFE0);
-  static const stage = Color(0xFF0F0F12);
-  static const ink = Color(0xFF0A0A0A);
+  // Light utility surfaces (Discovery, Settings, Sheets)
+  static const paper = Color(0xFFF7F7F5);
+  static const paperAlt = Color(0xFFEFEFEB);
   static const white = Color(0xFFFFFFFF);
-  static const yellow = Color(0xFFFFE500);
-  static const magenta = Color(0xFFFF3B7F);
-  static const mint = Color(0xFF00E599);
-  static const blue = Color(0xFF4D96FF);
-  static const orange = Color(0xFFFF7A00);
-  static const danger = Color(0xFFFF4D4D);
+  static const borderSubtle = Color(0xFFDCDCD6);
+  static const borderStrong = Color(0xFFC5C5BE);
+
+  // True-black OLED Stage surfaces (Video Mirror & Remote Workspace)
+  static const stage = Color(0xFF000000);
+  static const stageSurface = Color(0xFF121215);
+  static const stageRaised = Color(0xFF1D1D22);
+  static const stageBorder = Color(0xFF2B2B31);
+  static const stageText = Color(0xFFF4F4F5);
+  static const stageMuted = Color(0xFFA1A1AA);
+
+  // Typography ink
+  static const ink = Color(0xFF111113);
+  static const inkMuted = Color(0xFF5C5C62);
+
+  // Disciplined semantic accents (used sparingly on status & primary state)
+  static const yellow = Color(0xFFF5C518); // Focused highlight / zoom
+  static const magenta = Color(0xFFDB2777); // Live recording tag
+  static const mint = Color(0xFF16A34A); // Connected / active positive
+  static const blue = Color(0xFF2563EB); // Interactive selection / accent
+  static const orange = Color(0xFFD97706); // Attention / warning
+  static const danger = Color(0xFFDC2626); // Destructive / stop / lock
+
+  // Quiet semantic tints for status pills (high contrast dark text on soft fill)
+  static const mintSoft = Color(0xFFDCFCE7);
+  static const mintInk = Color(0xFF14532D);
+  static const yellowSoft = Color(0xFFFEF3C7);
+  static const yellowInk = Color(0xFF78350F);
+  static const blueSoft = Color(0xFFDBEAFE);
+  static const blueInk = Color(0xFF1E3A8A);
+  static const dangerSoft = Color(0xFFFEE2E2);
+  static const dangerInk = Color(0xFF7F1D1D);
 }
 
 class BrutalTokens {
-  static const thin = 2.0;
-  static const stroke = 3.0;
-  static const heavy = 4.0;
-  static const radiusCard = Radius.circular(6);
-  static const radiusBadge = Radius.circular(2);
-  static const pressOffset = Offset(2, 2);
-  static const elevatedOffset = Offset(4, 4);
-  static const sheetOffset = Offset(6, 6);
-  static const pressDuration = Duration(milliseconds: 80);
+  static const thin = 1.0;
+  static const stroke = 1.25;
+  static const heavy = 2.0;
+  static const radiusCard = Radius.circular(8);
+  static const radiusBadge = Radius.circular(5);
+  static const pressOffset = Offset(0, 0);
+  static const elevatedOffset = Offset(0, 1);
+  static const sheetOffset = Offset(0, 2);
+  static const pressDuration = Duration(milliseconds: 60);
 
   static const bodyFont = 'Space Grotesk';
   static const monoFont = 'JetBrains Mono';
 
+  /// Flat zero-blur elevation token kept for API/test compatibility.
   static List<BoxShadow> get elevated => const [
         BoxShadow(
           offset: elevatedOffset,
-          color: BrutalColors.ink,
+          color: Color(0x14000000),
           blurRadius: 0,
           spreadRadius: 0,
         ),
@@ -41,7 +68,7 @@ class BrutalTokens {
   static List<BoxShadow> get sheet => const [
         BoxShadow(
           offset: sheetOffset,
-          color: BrutalColors.ink,
+          color: Color(0x1A000000),
           blurRadius: 0,
           spreadRadius: 0,
         ),
@@ -49,14 +76,14 @@ class BrutalTokens {
 
   static TextStyle get mono => const TextStyle(
         fontFamily: monoFont,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w600,
         fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
       );
 
   static TextStyle get display => const TextStyle(
         fontFamily: bodyFont,
-        fontWeight: FontWeight.w800,
-        letterSpacing: 0.6,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.2,
       );
 }
 
@@ -67,8 +94,8 @@ class BrutalTheme {
       useMaterial3: true,
       scaffoldBackgroundColor: BrutalColors.paper,
       colorScheme: const ColorScheme.light(
-        primary: BrutalColors.yellow,
-        secondary: BrutalColors.magenta,
+        primary: BrutalColors.ink,
+        secondary: BrutalColors.blue,
         surface: BrutalColors.paper,
         onSurface: BrutalColors.ink,
         error: BrutalColors.danger,
@@ -77,35 +104,36 @@ class BrutalTheme {
       textTheme: const TextTheme(
         displayLarge: TextStyle(
           fontFamily: bodyFont,
-          fontSize: 40,
-          fontWeight: FontWeight.w800,
-          letterSpacing: -1,
+          fontSize: 32,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.8,
           color: BrutalColors.ink,
         ),
         titleLarge: TextStyle(
           fontFamily: bodyFont,
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.4,
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.2,
           color: BrutalColors.ink,
         ),
         titleMedium: TextStyle(
           fontFamily: bodyFont,
-          fontSize: 16,
-          fontWeight: FontWeight.w700,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w600,
           color: BrutalColors.ink,
         ),
         bodyMedium: TextStyle(
           fontFamily: bodyFont,
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-          color: BrutalColors.ink,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w400,
+          height: 1.4,
+          color: BrutalColors.inkMuted,
         ),
         labelLarge: TextStyle(
           fontFamily: bodyFont,
-          fontSize: 14,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.6,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.25,
           color: BrutalColors.ink,
         ),
       ),
@@ -114,19 +142,53 @@ class BrutalTheme {
         foregroundColor: BrutalColors.ink,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
+      ),
+      dividerTheme: const DividerThemeData(
+        color: BrutalColors.borderSubtle,
+        thickness: 1,
+        space: 1,
       ),
     );
   }
 }
 
-enum BrutalVariant { primary, danger, mint, blue, ghost }
+enum BrutalVariant {
+  primary,
+  danger,
+  mint,
+  blue,
+  ghost;
 
-extension BrutalVariantColor on BrutalVariant {
   Color get color => switch (this) {
-        BrutalVariant.primary => BrutalColors.yellow,
-        BrutalVariant.danger => BrutalColors.magenta,
+        BrutalVariant.primary => BrutalColors.ink,
+        BrutalVariant.danger => BrutalColors.danger,
         BrutalVariant.mint => BrutalColors.mint,
         BrutalVariant.blue => BrutalColors.blue,
-        BrutalVariant.ghost => BrutalColors.paperAlt,
+        BrutalVariant.ghost => BrutalColors.white,
+      };
+
+  Color get foreground => switch (this) {
+        BrutalVariant.primary => BrutalColors.white,
+        BrutalVariant.danger => BrutalColors.white,
+        BrutalVariant.mint => BrutalColors.white,
+        BrutalVariant.blue => BrutalColors.white,
+        BrutalVariant.ghost => BrutalColors.ink,
+      };
+
+  Color get darkColor => switch (this) {
+        BrutalVariant.primary => BrutalColors.white,
+        BrutalVariant.danger => BrutalColors.danger,
+        BrutalVariant.mint => BrutalColors.mint,
+        BrutalVariant.blue => BrutalColors.blue,
+        BrutalVariant.ghost => BrutalColors.stageRaised,
+      };
+
+  Color get darkForeground => switch (this) {
+        BrutalVariant.primary => BrutalColors.ink,
+        BrutalVariant.danger => BrutalColors.white,
+        BrutalVariant.mint => BrutalColors.white,
+        BrutalVariant.blue => BrutalColors.white,
+        BrutalVariant.ghost => BrutalColors.stageText,
       };
 }

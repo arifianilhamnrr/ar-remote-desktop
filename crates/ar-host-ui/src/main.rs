@@ -567,7 +567,7 @@ impl eframe::App for HostApp {
                             if ui
                                 .selectable_label(
                                     self.link_mode == LinkMode::UsbOnly,
-                                    egui::RichText::new("⚡ USB KABEL ONLY").strong(),
+                                    egui::RichText::new("USB KABEL ONLY").strong(),
                                 )
                                 .clicked()
                             {
@@ -655,7 +655,7 @@ impl eframe::App for HostApp {
                                 ACCENT_YELLOW,
                             );
                             if let Some(usb) = &self.last_status.usb_link {
-                                brutal_badge(ui, &format!("⚡ {usb}"), ACCENT_MINT);
+                                brutal_badge(ui, &format!("USB: {usb}"), ACCENT_MINT);
                             }
                             brutal_badge(
                                 ui,
@@ -808,16 +808,16 @@ impl eframe::App for HostApp {
                             if inp_events > 0 {
                                 brutal_badge(
                                     ui,
-                                    &format!("🖱 {inp_events} EV"),
+                                    &format!("{inp_events} EV"),
                                     ACCENT_YELLOW,
                                 );
                             }
                         });
                         ui.add_space(8.0);
                         let toggle_label = if inp_enabled {
-                            "🔒 BLOKIR INPUT REMOTE SEMENTARA"
+                            "BLOKIR INPUT REMOTE SEMENTARA"
                         } else {
-                            "▶ AKTIFKAN KEMBALI INPUT REMOTE"
+                            "AKTIFKAN KEMBALI INPUT REMOTE"
                         };
                         let toggle_fill = if inp_enabled {
                             ACCENT_ORANGE

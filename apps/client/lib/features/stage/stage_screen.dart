@@ -74,11 +74,14 @@ class _StageScreenState extends State<StageScreen> {
   bool _hostInputEnabled = true;
   bool _hostAccessibilityGranted = true;
   String _hostOs = 'macos';
-  RemoteClickPulse? _clickPulse;
   Timer? _pulseTimer;
-  double? _pinchHudZoom;
   Timer? _pinchHudTimer;
   DateTime? _ignoreRemoteZoomUntil;
+  late final ValueNotifier<TelemetryDto?> _telemetryNotifier;
+  late final ValueNotifier<String> _statusNotifier;
+  final ValueNotifier<RemoteClickPulse?> _clickPulseNotifier =
+      ValueNotifier<RemoteClickPulse?>(null);
+  final ValueNotifier<double?> _pinchHudNotifier = ValueNotifier<double?>(null);
 
   RemoteInputSink? get _activeInputSink => widget.debugInputSink ?? _client;
   bool get _isMacHost => _hostOs == 'macos' || _hostOs == 'mac_os';
@@ -138,8 +141,6 @@ class _StageScreenState extends State<StageScreen> {
   List<StudioPreset> _presets = StudioPresetStore.starterPresets();
   String? _activePresetId;
 
-  TelemetryDto? _liveTelemetry;
-  String _statusText = 'PREVIEW MODE';
   String? _connectionError;
   bool _replayKitReady = false;
   int _activePointers = 0;
@@ -152,6 +153,8 @@ class _StageScreenState extends State<StageScreen> {
   @override
   void initState() {
     super.initState();
+    _telemetryNotifier = ValueNotifier<TelemetryDto?>(null);
+    _statusNotifier = ValueNotifier<String>('PREVIEW MODE');
     _presetStore = widget.presetStore ?? StudioPresetStore();
     _chat.onUpdated = () {
       if (mounted) setState(() {});
@@ -323,8 +326,8 @@ class _StageScreenState extends State<StageScreen> {
   }
 
   Future<void> _connect() async {
+    _statusNotifier.value = 'CONNECTING...';
     setState(() {
-      _statusText = 'CONNECTING...';
       _connectionError = null;
     });
     final client = WebrtcClient(
@@ -340,30 +343,31 @@ class _StageScreenState extends State<StageScreen> {
         }
       },
       onTelemetry: (dto) {
+        // Isolated ValueNotifier update: NEVER triggers a full StageScreen rebuild!
         if (mounted) {
-          setState(() {
-            _liveTelemetry = dto;
-            if (dto.bitrateKbps > 0) {
-              _hostBitrateKbps = dto.bitrateKbps;
-            }
-          });
+          if (dto.bitrateKbps > 0) {
+            _hostBitrateKbps = dto.bitrateKbps;
+          }
+          _telemetryNotifier.value = dto;
         }
       },
       onStatusChanged: (status) {
         if (mounted) {
-          setState(() => _statusText = status);
+          _statusNotifier.value = status;
         }
       },
       onViewportChanged: (zoom, followCursor) {
         if (mounted) {
           final ignoreZoom = _ignoreRemoteZoomUntil != null &&
               DateTime.now().isBefore(_ignoreRemoteZoomUntil!);
-          setState(() {
-            if (!ignoreZoom) {
-              _hostZoom = zoom;
-            }
-            _hostFollowCursor = followCursor;
-          });
+          final nextZoom = ignoreZoom ? _hostZoom : zoom;
+          if ((nextZoom - _hostZoom).abs() > 0.01 ||
+              followCursor != _hostFollowCursor) {
+            setState(() {
+              _hostZoom = nextZoom;
+              _hostFollowCursor = followCursor;
+            });
+          }
         }
       },
       onInputStatusChanged: ({
@@ -371,7 +375,10 @@ class _StageScreenState extends State<StageScreen> {
         required bool accessibilityGranted,
         required String hostOs,
       }) {
-        if (mounted) {
+        if (mounted &&
+            (enabled != _hostInputEnabled ||
+                accessibilityGranted != _hostAccessibilityGranted ||
+                hostOs != _hostOs)) {
           setState(() {
             _hostInputEnabled = enabled;
             _hostAccessibilityGranted = accessibilityGranted;
@@ -387,9 +394,9 @@ class _StageScreenState extends State<StageScreen> {
     } catch (error) {
       await client.dispose();
       if (mounted) {
+        _statusNotifier.value = 'CONNECT FAILED';
         setState(() {
           _client = null;
-          _statusText = 'CONNECT FAILED';
           _connectionError = '$error';
         });
       }
@@ -403,6 +410,10 @@ class _StageScreenState extends State<StageScreen> {
     if (_dragLocked) {
       _activeInputSink?.sendMouseButton('left', down: false);
     }
+    _telemetryNotifier.dispose();
+    _statusNotifier.dispose();
+    _clickPulseNotifier.dispose();
+    _pinchHudNotifier.dispose();
     SystemChrome.setPreferredOrientations(const []);
     IosSystemBridge.stopMicMeter();
     IosSystemBridge.setWakelock(false);
@@ -451,9 +462,9 @@ class _StageScreenState extends State<StageScreen> {
   void _triggerClickPulse(RemoteClickPulse pulse) {
     _pulseTimer?.cancel();
     if (!mounted) return;
-    setState(() => _clickPulse = pulse);
-    _pulseTimer = Timer(const Duration(milliseconds: 240), () {
-      if (mounted) setState(() => _clickPulse = null);
+    _clickPulseNotifier.value = pulse;
+    _pulseTimer = Timer(const Duration(milliseconds: 220), () {
+      if (mounted) _clickPulseNotifier.value = null;
     });
   }
 
@@ -475,15 +486,14 @@ class _StageScreenState extends State<StageScreen> {
     _ignoreRemoteZoomUntil = DateTime.now()
         .add(Duration(milliseconds: active ? 450 : 300));
     _pinchHudTimer?.cancel();
-    setState(() {
-      _hostZoom = clamped;
-      _hostFollowCursor = follow;
-      _pinchHudZoom = clamped;
-    });
+    _hostZoom = clamped;
+    _hostFollowCursor = follow;
+    _pinchHudNotifier.value = clamped;
     _client?.setHostViewport(zoom: clamped, followCursor: follow);
     if (!active) {
-      _pinchHudTimer = Timer(const Duration(milliseconds: 550), () {
-        if (mounted) setState(() => _pinchHudZoom = null);
+      if (mounted) setState(() {});
+      _pinchHudTimer = Timer(const Duration(milliseconds: 520), () {
+        if (mounted) _pinchHudNotifier.value = null;
       });
     }
   }
@@ -550,9 +560,16 @@ class _StageScreenState extends State<StageScreen> {
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(text, style: BrutalTokens.mono.copyWith(color: BrutalColors.ink)),
-        backgroundColor: BrutalColors.yellow,
-        duration: const Duration(seconds: 3),
+        content: Text(
+          text,
+          style: BrutalTokens.mono.copyWith(
+            color: BrutalColors.stageText,
+            fontSize: 12,
+          ),
+        ),
+        backgroundColor: BrutalColors.stageRaised,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 2200),
         action: action,
       ),
     );
@@ -741,9 +758,10 @@ class _StageScreenState extends State<StageScreen> {
                         ),
                         const SizedBox(width: 6),
                         BrutalButton(
-                          label: '↻',
+                          label: '',
+                          icon: Icons.refresh,
                           small: true,
-                          variant: BrutalVariant.blue,
+                          variant: BrutalVariant.ghost,
                           onPressed: () async {
                             final updated = _captureCurrentPreset(
                                 id: preset.id, name: preset.name);
@@ -760,7 +778,8 @@ class _StageScreenState extends State<StageScreen> {
                         if (_presets.length > 1) ...[
                           const SizedBox(width: 6),
                           BrutalButton(
-                            label: '✕',
+                            label: '',
+                            icon: Icons.delete_outline,
                             small: true,
                             variant: BrutalVariant.danger,
                             onPressed: () async {
@@ -859,9 +878,10 @@ class _StageScreenState extends State<StageScreen> {
                   onPressed: () => update(() => _splitRatio = preset.$2),
                 ),
               BrutalButton(
-                label: '⇅ TUKAR POSISI',
+                label: 'TUKAR POSISI',
+                icon: Icons.swap_vert,
                 small: true,
-                variant: BrutalVariant.blue,
+                variant: BrutalVariant.ghost,
                 onPressed: () => update(() {
                   _layoutMode = _layoutMode == StageLayoutMode.splitGameFirst
                       ? StageLayoutMode.splitCamFirst
@@ -912,9 +932,10 @@ class _StageScreenState extends State<StageScreen> {
                 onPressed: () => onChanged(turns),
               ),
             BrutalButton(
-              label: '↻ +90°',
+              label: '+90 DEG',
+              icon: Icons.rotate_right,
               small: true,
-              variant: BrutalVariant.blue,
+              variant: BrutalVariant.ghost,
               onPressed: () => onChanged((normalized + 1) % 4),
             ),
           ],
@@ -1663,7 +1684,7 @@ class _StageScreenState extends State<StageScreen> {
                     runSpacing: 6,
                     children: [
                       BrutalButton(
-                        label: '↖ KIRI ATAS',
+                        label: 'KIRI ATAS',
                         small: true,
                         variant: BrutalVariant.ghost,
                         onPressed: () => update(() {
@@ -1672,7 +1693,7 @@ class _StageScreenState extends State<StageScreen> {
                         }),
                       ),
                       BrutalButton(
-                        label: '↗ KANAN ATAS',
+                        label: 'KANAN ATAS',
                         small: true,
                         variant: BrutalVariant.ghost,
                         onPressed: () => update(() {
@@ -1681,7 +1702,7 @@ class _StageScreenState extends State<StageScreen> {
                         }),
                       ),
                       BrutalButton(
-                        label: '↙ KIRI BAWAH',
+                        label: 'KIRI BAWAH',
                         small: true,
                         variant: BrutalVariant.ghost,
                         onPressed: () => update(() {
@@ -1690,7 +1711,7 @@ class _StageScreenState extends State<StageScreen> {
                         }),
                       ),
                       BrutalButton(
-                        label: '↘ KANAN BAWAH',
+                        label: 'KANAN BAWAH',
                         small: true,
                         variant: BrutalVariant.ghost,
                         onPressed: () => update(() {
@@ -1989,7 +2010,7 @@ class _StageScreenState extends State<StageScreen> {
                 style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 14),
             BrutalBadge(
-              label: 'HOST ${widget.hostIp ?? "OFFLINE"}:${widget.hostPort} ($_statusText)',
+              label: 'HOST ${widget.hostIp ?? "OFFLINE"}:${widget.hostPort} (${_statusNotifier.value})',
               color: BrutalColors.blue,
               small: true,
             ),
@@ -2075,15 +2096,18 @@ class _StageScreenState extends State<StageScreen> {
                                     BrutalColors.yellow.withValues(alpha: 0.8),
                               ),
                               const SizedBox(height: 6),
-                              Text(
-                                _hasHost
-                                    ? _statusText
-                                    : 'FACECAM STUDIO PREVIEW',
-                                style: BrutalTokens.display.copyWith(
-                                  color: BrutalColors.white,
-                                  fontSize: 16,
+                              ValueListenableBuilder<String>(
+                                valueListenable: _statusNotifier,
+                                builder: (_, statusText, _) => Text(
+                                  _hasHost
+                                      ? statusText
+                                      : 'FACECAM STUDIO PREVIEW',
+                                  style: BrutalTokens.display.copyWith(
+                                    color: BrutalColors.stageText,
+                                    fontSize: 15.5,
+                                  ),
+                                  textAlign: TextAlign.center,
                                 ),
-                                textAlign: TextAlign.center,
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -2124,20 +2148,26 @@ class _StageScreenState extends State<StageScreen> {
             videoH > 1 ? videoH : 720.0,
           );
 
-          final Widget transformedScreen = Transform.translate(
-            offset: Offset(tx, ty),
-            child: Transform.scale(
-              scale: _screenScale,
-              alignment: Alignment.center,
-              child: RotatedBox(
-                quarterTurns: _screenQuarterTurns,
-                child: screenContent,
-              ),
-            ),
-          );
+          final isIdentityTransform = _screenScale == 1.0 &&
+              _screenOffsetX == 0.0 &&
+              _screenOffsetY == 0.0 &&
+              _screenQuarterTurns == 0;
+          final Widget transformedScreen = isIdentityTransform
+              ? screenContent
+              : Transform.translate(
+                  offset: Offset(tx, ty),
+                  child: Transform.scale(
+                    scale: _screenScale,
+                    alignment: Alignment.center,
+                    child: RotatedBox(
+                      quarterTurns: _screenQuarterTurns,
+                      child: screenContent,
+                    ),
+                  ),
+                );
 
           return ClipRect(
-            child: Container(
+            child: ColoredBox(
               color: BrutalColors.stage,
               child: Stack(
                 fit: StackFit.expand,
@@ -2162,33 +2192,49 @@ class _StageScreenState extends State<StageScreen> {
                     )
                   else
                     transformedScreen,
-                  if (_remoteMode && _clickPulse != null)
-                    Positioned(
-                      left: (_clickPulse!.position.dx - 24)
-                          .clamp(0.0, (constraints.maxWidth - 48).clamp(0.0, 9999.0)),
-                      top: (_clickPulse!.position.dy - 24)
-                          .clamp(0.0, (constraints.maxHeight - 48).clamp(0.0, 9999.0)),
+                  if (_remoteMode)
+                    Positioned.fill(
                       child: IgnorePointer(
-                        child: Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _clickPulse!.color.withValues(alpha: 0.25),
-                            border: Border.all(
-                              color: _clickPulse!.color,
-                              width: 3,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _clickPulse!.color,
-                            ),
-                          ),
+                        child: ValueListenableBuilder<RemoteClickPulse?>(
+                          valueListenable: _clickPulseNotifier,
+                          builder: (_, pulse, _) {
+                            if (pulse == null) return const SizedBox.shrink();
+                            final left = (pulse.position.dx - 20).clamp(
+                                0.0,
+                                (constraints.maxWidth - 40)
+                                    .clamp(0.0, 9999.0));
+                            final top = (pulse.position.dy - 20).clamp(
+                                0.0,
+                                (constraints.maxHeight - 40)
+                                    .clamp(0.0, 9999.0));
+                            return Align(
+                              alignment: Alignment.topLeft,
+                              child: Transform.translate(
+                                offset: Offset(left, top),
+                                child: Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: pulse.color.withValues(alpha: 0.2),
+                                    border: Border.all(
+                                      color: pulse.color,
+                                      width: 2,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: pulse.color,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -2655,7 +2701,7 @@ class _StageScreenState extends State<StageScreen> {
                             const BorderRadius.all(BrutalTokens.radiusBadge),
                       ),
                       child: Text(
-                        '● LIVE',
+                        'LIVE',
                         style: BrutalTokens.mono.copyWith(
                           color: BrutalColors.white,
                           fontSize: 10,
@@ -2706,7 +2752,6 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final t = _liveTelemetry ?? widget.telemetry;
     final hasLiveVideo = _client != null && _client!.hasStream;
     final isSplit = _layoutMode != StageLayoutMode.floating;
 
@@ -2724,6 +2769,7 @@ class _StageScreenState extends State<StageScreen> {
         onPointerCancel: (_) =>
             _activePointers = (_activePointers - 1).clamp(0, 10),
         child: Stack(
+          fit: StackFit.expand,
           children: [
             // Layer 1 & 2: Either full-canvas Split Layout OR Screen + Floating Facecam
             if (isSplit)
@@ -2756,7 +2802,7 @@ class _StageScreenState extends State<StageScreen> {
                         borderWidth: _borderWidth,
                         borderColor: _borderColor,
                         shadowColor: _shadowColor,
-                        tagLabel: _showLiveTag ? '● LIVE' : null,
+                        tagLabel: _showLiveTag ? 'LIVE' : null,
                         child: _facecam.isActive
                             ? RotatedBox(
                                 quarterTurns: _camQuarterTurns,
@@ -2781,23 +2827,30 @@ class _StageScreenState extends State<StageScreen> {
                 ),
               ),
 
-            // Layer 4: Top Telemetry Strip & Bottom Control Dock (NEVER shown in Clean Mode)
-            if (!_cleanMode) _buildTelemetryStrip(t),
+            // Layer 4: Isolated Top Telemetry Strip & Sleek Dark Control Dock
+            if (!_cleanMode) _buildTelemetryStrip(),
             if (!_cleanMode) _buildControlDock(),
 
-            // Transient Pinch-to-Zoom pill (shown briefly while pinching, even in Clean Mode)
-            if (_remoteMode && _pinchHudZoom != null)
+            // Transient Pinch-to-Zoom pill (isolated ValueListenableBuilder — 0 StageScreen rebuilds!)
+            if (_remoteMode)
               Positioned(
-                top: _cleanMode ? 18 : 66,
+                top: _cleanMode ? 16 : 56,
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
-                  child: Center(
-                    child: BrutalBadge(
-                      label:
-                          'ZOOM ${_formatZoom(_pinchHudZoom!)}×${_pinchHudZoom! > 1.01 && _hostFollowCursor ? ' • FOLLOW' : ''}',
-                      color: BrutalColors.yellow,
-                    ),
+                  child: ValueListenableBuilder<double?>(
+                    valueListenable: _pinchHudNotifier,
+                    builder: (_, zoomVal, _) {
+                      if (zoomVal == null) return const SizedBox.shrink();
+                      return Center(
+                        child: BrutalBadge(
+                          label:
+                              'ZOOM ${_formatZoom(zoomVal)}x${zoomVal > 1.01 && _hostFollowCursor ? ' · FOLLOW' : ''}',
+                          color: BrutalColors.stageSurface,
+                          textColor: BrutalColors.stageText,
+                        ),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -2829,13 +2882,7 @@ class _StageScreenState extends State<StageScreen> {
     return s.replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
-  Widget _buildTelemetryStrip(TelemetryDto t) {
-    final isLive = _liveTelemetry != null;
-    final fpsLabel = isLive
-        ? '● LIVE ${t.encodeFps.toStringAsFixed(0)} FPS'
-        : (_hasHost ? _statusText : 'PREVIEW');
-    final rtt = _client?.latestRttMs ?? t.rttMs;
-    final isHw = t.encoderBadge.contains('HW');
+  Widget _buildTelemetryStrip() {
     return Positioned(
       top: 0,
       left: 0,
@@ -2843,98 +2890,158 @@ class _StageScreenState extends State<StageScreen> {
       child: RepaintBoundary(
         child: SafeArea(
           bottom: false,
-          child: Container(
+          child: DecoratedBox(
             decoration: const BoxDecoration(
-              color: BrutalColors.ink,
-              border:
-                  Border(bottom: BorderSide(color: BrutalColors.yellow, width: 3)),
+              color: BrutalColors.stageSurface,
+              border: Border(
+                bottom: BorderSide(color: BrutalColors.stageBorder, width: 1),
+              ),
             ),
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => Navigator.of(context).pop(),
-                    child: const Padding(
-                      padding: EdgeInsets.only(right: 8),
-                      child: Icon(Icons.arrow_back,
-                          color: BrutalColors.yellow, size: 22),
-                    ),
-                  ),
-                  BrutalBadge(
-                    label: fpsLabel,
-                    color: isLive ? BrutalColors.mint : BrutalColors.yellow,
-                    small: true,
-                  ),
-                  if (_client?.isUsbConnection == true) ...[
-                    const SizedBox(width: 6),
-                    const BrutalBadge(
-                      label: '⚡ USB',
-                      color: BrutalColors.yellow,
-                      small: true,
-                    ),
-                  ],
-                  if (_remoteMode) ...[
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: (!_hostAccessibilityGranted || !_hostInputEnabled)
-                          ? _showAccessibilityHelp
-                          : () => setState(() {
-                                _pointerMode =
-                                    _pointerMode == RemotePointerMode.touchpad
-                                        ? RemotePointerMode.directTouch
-                                        : RemotePointerMode.touchpad;
-                              }),
-                      child: BrutalBadge(
-                        label: !_hostInputEnabled
-                            ? '🔒 INPUT BLOCKED'
-                            : (!_hostAccessibilityGranted
-                                ? '⚠ NEED ACCESSIBILITY'
-                                : (_pointerMode == RemotePointerMode.touchpad
-                                    ? '🖱 TOUCHPAD'
-                                    : '👆 DIRECT TOUCH')),
-                        color: !_hostInputEnabled
-                            ? BrutalColors.magenta
-                            : (!_hostAccessibilityGranted
-                                ? BrutalColors.orange
-                                : BrutalColors.mint),
-                        small: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: ValueListenableBuilder<TelemetryDto?>(
+                valueListenable: _telemetryNotifier,
+                builder: (_, live, _) {
+                  final t = live ?? widget.telemetry;
+                  final isLive = live != null;
+                  final rtt = _client?.latestRttMs ?? t.rttMs;
+                  final mbps = (t.bitrateKbps / 1000).toStringAsFixed(1);
+                  return Row(
+                    children: [
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.of(context).pop(),
+                        child: const Padding(
+                          padding: EdgeInsets.only(right: 10),
+                          child: Icon(Icons.arrow_back,
+                              color: BrutalColors.stageText, size: 19),
+                        ),
                       ),
-                    ),
-                  ],
-                  if (_hostZoom > 1.01) ...[
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: _openScreenStudio,
-                      child: BrutalBadge(
-                        label:
-                            'ZOOM ${_formatZoom(_hostZoom)}×${_hostFollowCursor ? ' • FOLLOW' : ''}',
-                        color: BrutalColors.yellow,
-                        small: true,
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isLive
+                              ? BrutalColors.mint
+                              : (_hasHost
+                                  ? BrutalColors.yellow
+                                  : BrutalColors.stageMuted),
+                        ),
                       ),
-                    ),
-                  ],
-                  const SizedBox(width: 6),
-                  BrutalBadge(
-                      label: '$rtt MS', color: BrutalColors.blue, small: true),
-                  const SizedBox(width: 6),
-                  BrutalBadge(
-                    label: '${(t.bitrateKbps / 1000).toStringAsFixed(1)} MBPS',
-                    small: true,
-                  ),
-                  const SizedBox(width: 6),
-                  BrutalBadge(
-                    label: t.encoderBadge,
-                    color: isHw ? BrutalColors.mint : BrutalColors.orange,
-                    small: true,
-                  ),
-                  const SizedBox(width: 6),
-                  BrutalBadge(
-                    label: 'CPU ${t.cpuPercent.toStringAsFixed(0)}%',
-                    small: true,
-                  ),
-                ],
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: ValueListenableBuilder<String>(
+                            valueListenable: _statusNotifier,
+                            builder: (_, statusText, _) {
+                              final lead = isLive
+                                  ? '${t.encodeFps.toStringAsFixed(0)} FPS'
+                                  : (_hasHost ? statusText : 'PREVIEW');
+                              return Row(
+                                children: [
+                                  Text(
+                                    '$lead  ·  $rtt ms  ·  $mbps Mbps  ·  ${t.encoderBadge}',
+                                    style: BrutalTokens.mono.copyWith(
+                                      fontSize: 11,
+                                      color: BrutalColors.stageText,
+                                    ),
+                                  ),
+                                  if (_client?.isUsbConnection == true) ...[
+                                    const SizedBox(width: 8),
+                                    const BrutalBadge(
+                                      label: 'USB',
+                                      icon: Icons.usb,
+                                      color: BrutalColors.stageRaised,
+                                      textColor: BrutalColors.stageText,
+                                      small: true,
+                                    ),
+                                  ],
+                                  if (_remoteMode) ...[
+                                    const SizedBox(width: 8),
+                                    GestureDetector(
+                                      onTap: (!_hostAccessibilityGranted ||
+                                              !_hostInputEnabled)
+                                          ? _showAccessibilityHelp
+                                          : () => setState(() {
+                                                _pointerMode = _pointerMode ==
+                                                        RemotePointerMode
+                                                            .touchpad
+                                                    ? RemotePointerMode
+                                                        .directTouch
+                                                    : RemotePointerMode
+                                                        .touchpad;
+                                              }),
+                                      child: BrutalBadge(
+                                        label: !_hostInputEnabled
+                                            ? 'Blocked'
+                                            : (!_hostAccessibilityGranted
+                                                ? 'Accessibility'
+                                                : (_pointerMode ==
+                                                        RemotePointerMode
+                                                            .touchpad
+                                                    ? 'Touchpad'
+                                                    : 'Direct')),
+                                        icon: !_hostInputEnabled
+                                            ? Icons.lock_outline
+                                            : (!_hostAccessibilityGranted
+                                                ? Icons.warning_amber_rounded
+                                                : (_pointerMode ==
+                                                        RemotePointerMode
+                                                            .touchpad
+                                                    ? Icons.touch_app_outlined
+                                                    : Icons.ads_click)),
+                                        color: !_hostInputEnabled
+                                            ? BrutalColors.danger
+                                            : (!_hostAccessibilityGranted
+                                                ? BrutalColors.orange
+                                                : BrutalColors.stageRaised),
+                                        textColor: BrutalColors.white,
+                                        small: true,
+                                      ),
+                                    ),
+                                  ],
+                                  if (_hostZoom > 1.01) ...[
+                                    const SizedBox(width: 8),
+                                    GestureDetector(
+                                      onTap: _openScreenStudio,
+                                      child: BrutalBadge(
+                                        label:
+                                            '${_formatZoom(_hostZoom)}x${_hostFollowCursor ? ' Follow' : ''}',
+                                        color: BrutalColors.stageRaised,
+                                        textColor: BrutalColors.stageText,
+                                        small: true,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (_remoteMode) {
+                            _enterRemoteCleanMode();
+                          } else {
+                            setState(() => _cleanMode = true);
+                            _hint(
+                                'Clean Mode aktif — tap 3 jari atau double-tap pojok kanan atas untuk keluar');
+                          }
+                        },
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.fullscreen,
+                              color: BrutalColors.stageMuted, size: 20),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -3052,15 +3159,15 @@ class _StageScreenState extends State<StageScreen> {
     }
 
     return Positioned(
-      left: 12,
-      right: 12,
-      bottom: 12,
+      left: 10,
+      right: 10,
+      bottom: 10,
       child: RepaintBoundary(
         child: SafeArea(
           top: false,
           child: BrutalCard(
-            color: BrutalColors.paper,
-            padding: const EdgeInsets.all(12),
+            color: BrutalColors.stageSurface,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -3069,86 +3176,109 @@ class _StageScreenState extends State<StageScreen> {
                   value: _remoteMode,
                   onLabel: 'REMOTE MODE',
                   offLabel: 'STREAM LOCK',
+                  dark: true,
                   onChanged: _setRemoteMode,
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    BrutalButton(
-                      label: 'SCREEN',
-                      icon: Icons.aspect_ratio,
-                      small: true,
-                      variant: BrutalVariant.blue,
-                      onPressed: _openScreenStudio,
-                    ),
-                    BrutalButton(
-                      label: _camOn ? 'CAM OFF' : 'CAM ON',
-                      icon: _camOn ? Icons.videocam_off : Icons.videocam,
-                      small: true,
-                      variant: _camOn ? BrutalVariant.danger : BrutalVariant.mint,
-                      onPressed: _toggleCamera,
-                    ),
-                    BrutalButton(
-                      label: 'CAM STUDIO',
-                      icon: Icons.face,
-                      small: true,
-                      variant:
-                          _camOn ? BrutalVariant.primary : BrutalVariant.ghost,
-                      onPressed: _openCamStudio,
-                    ),
-                    BrutalButton(
-                      label: _facecam.isTorchOn ? 'FLASH ON' : 'FLASH',
-                      icon: _facecam.isTorchOn ? Icons.flash_on : Icons.flash_off,
-                      small: true,
-                      variant: _facecam.isTorchOn
-                          ? BrutalVariant.primary
-                          : BrutalVariant.ghost,
-                      onPressed: _toggleTorch,
-                    ),
-                    BrutalButton(
-                      label: _chatOverlayEnabled ? 'CHAT ON' : 'CHAT',
-                      icon: Icons.chat_bubble_outline,
-                      small: true,
-                      variant: _chatOverlayEnabled
-                          ? BrutalVariant.mint
-                          : BrutalVariant.ghost,
-                      onPressed: _openChatStudio,
-                    ),
-                    BrutalButton(
-                      label: 'PRESETS',
-                      icon: Icons.bookmarks,
-                      small: true,
-                      variant: BrutalVariant.primary,
-                      onPressed: _openPresets,
-                    ),
-                    BrutalButton(
-                      label: 'AUDIO',
-                      icon: Icons.audiotrack,
-                      small: true,
-                      variant: BrutalVariant.mint,
-                      onPressed: _openAudio,
-                    ),
-                    BrutalButton(
-                      label: 'STREAM',
-                      icon: Icons.tune,
-                      small: true,
-                      variant: BrutalVariant.ghost,
-                      onPressed: _openQuality,
-                    ),
-                    BrutalButton(
-                      label: 'CLEAN',
-                      icon: Icons.visibility_off,
-                      small: true,
-                      variant: BrutalVariant.blue,
-                      onPressed: () {
-                        setState(() => _cleanMode = true);
-                        _hint(
-                            'Clean Feed ON — 3-finger tap or long-press top-right to exit');
-                      },
-                    ),
-                  ],
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      BrutalButton(
+                        label: 'Screen',
+                        icon: Icons.aspect_ratio_outlined,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: _openScreenStudio,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: _camOn ? 'Cam Off' : 'Cam On',
+                        icon: _camOn
+                            ? Icons.videocam_off_outlined
+                            : Icons.videocam_outlined,
+                        small: true,
+                        dark: true,
+                        variant:
+                            _camOn ? BrutalVariant.mint : BrutalVariant.ghost,
+                        onPressed: _toggleCamera,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: 'Cam Studio',
+                        icon: Icons.face_outlined,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: _openCamStudio,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: 'Audio',
+                        icon: Icons.volume_up_outlined,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: _openAudio,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: _chatOverlayEnabled ? 'Chat On' : 'Chat',
+                        icon: Icons.chat_bubble_outline,
+                        small: true,
+                        dark: true,
+                        variant: _chatOverlayEnabled
+                            ? BrutalVariant.mint
+                            : BrutalVariant.ghost,
+                        onPressed: _openChatStudio,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: 'Presets',
+                        icon: Icons.bookmarks_outlined,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: _openPresets,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: _facecam.isTorchOn ? 'Flash On' : 'Flash',
+                        icon: _facecam.isTorchOn
+                            ? Icons.flash_on
+                            : Icons.flash_off_outlined,
+                        small: true,
+                        dark: true,
+                        variant: _facecam.isTorchOn
+                            ? BrutalVariant.primary
+                            : BrutalVariant.ghost,
+                        onPressed: _toggleTorch,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: 'Stream',
+                        icon: Icons.tune,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: _openQuality,
+                      ),
+                      const SizedBox(width: 5),
+                      BrutalButton(
+                        label: 'Clean',
+                        icon: Icons.fullscreen,
+                        small: true,
+                        dark: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: () {
+                          setState(() => _cleanMode = true);
+                          _hint(
+                              'Clean Mode aktif — tap 3 jari atau double-tap pojok kanan atas untuk keluar');
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
