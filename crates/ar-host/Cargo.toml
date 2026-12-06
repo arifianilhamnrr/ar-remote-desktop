@@ -10,6 +10,7 @@ description = "Lightweight Rust host daemon (CLI, config, pairing, telemetry)"
 ar-protocol.workspace = true
 ar-codec.workspace = true
 ar-capture.workspace = true
+ar-input.workspace = true
 ar-transport.workspace = true
 clap.workspace = true
 serde.workspace = true

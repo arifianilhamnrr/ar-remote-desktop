@@ -1,5 +1,5 @@
 use crate::config::SessionConfig;
-use crate::device::DeviceInfo;
+use crate::device::{DeviceInfo, HostOs};
 use crate::input::InputEvent;
 use crate::pairing::{PairingRequest, PairingResult};
 use crate::telemetry::Telemetry;
@@ -58,8 +58,16 @@ pub enum SignalingMessage {
         zoom: f32,
         follow_cursor: bool,
     },
+    /// Host -> client live remote-input readiness (Accessibility permission + Host toggle + OS).
+    InputStatus {
+        enabled: bool,
+        accessibility_granted: bool,
+        host_os: HostOs,
+    },
     Telemetry(Telemetry),
-    Input(InputEvent),
+    Input {
+        event: InputEvent,
+    },
     Error {
         code: String,
         message: String,
@@ -195,5 +203,61 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&telemetry_json).unwrap();
         assert_eq!(parsed["type"], "telemetry");
         assert_eq!(parsed["encoder_mode"], "software_fast");
+
+        // Remote input JSON envelopes sent by Flutter client over WS / DataChannel.
+        let move_rel = r#"{"type":"input","event":{"mouse_move_rel":{"dx":0.02,"dy":-0.01}}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(move_rel).expect("mouse_move_rel"),
+            SignalingMessage::Input {
+                event: InputEvent::MouseMoveRel { .. }
+            }
+        ));
+
+        let click = r#"{"type":"input","event":{"mouse_button":{"button":"right","action":"down"}}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(click).expect("mouse_button"),
+            SignalingMessage::Input {
+                event: InputEvent::MouseButton {
+                    button: crate::input::MouseButton::Right,
+                    action: crate::input::ButtonAction::Down,
+                }
+            }
+        ));
+
+        let scroll = r#"{"type":"input","event":{"mouse_scroll":{"dx":0,"dy":-24}}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(scroll).expect("mouse_scroll"),
+            SignalingMessage::Input {
+                event: InputEvent::MouseScroll { dx: 0, dy: -24 }
+            }
+        ));
+
+        let text = r#"{"type":"input","event":{"text":"halo dunia"}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(text).expect("text"),
+            SignalingMessage::Input {
+                event: InputEvent::Text(ref s)
+            } if s == "halo dunia"
+        ));
+
+        let shortcut = r#"{"type":"input","event":{"shortcut":"alt_tab"}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(shortcut).expect("shortcut"),
+            SignalingMessage::Input {
+                event: InputEvent::Shortcut(crate::input::Shortcut::AltTab)
+            }
+        ));
+
+        let status_json = serde_json::to_string(&SignalingMessage::InputStatus {
+            enabled: true,
+            accessibility_granted: true,
+            host_os: HostOs::MacOS,
+        })
+        .expect("input_status json");
+        let parsed_status: serde_json::Value = serde_json::from_str(&status_json).unwrap();
+        assert_eq!(parsed_status["type"], "input_status");
+        assert_eq!(parsed_status["enabled"], true);
+        assert_eq!(parsed_status["accessibility_granted"], true);
+        assert_eq!(parsed_status["host_os"], "macos");
     }
 }

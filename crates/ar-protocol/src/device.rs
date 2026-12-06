@@ -4,6 +4,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostOs {
+    #[serde(rename = "macos", alias = "mac_o_s")]
     MacOS,
     Linux,
     Windows,

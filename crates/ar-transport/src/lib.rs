@@ -88,7 +88,7 @@ impl MediaTransport for LoopbackTransport {
         if !self.connected {
             return Err(TransportError::NotConnected);
         }
-        self.inbox.push(SignalingMessage::Input(event));
+        self.inbox.push(SignalingMessage::Input { event });
         Ok(())
     }
 
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(transport.latest_telemetry().unwrap().capture_fps, 60.0);
         let messages = transport.drain_signaling();
         assert_eq!(messages.len(), 2);
-        assert!(matches!(messages[1], SignalingMessage::Input(_)));
+        assert!(matches!(messages[1], SignalingMessage::Input { .. }));
         transport.disconnect();
         assert!(!transport.is_connected());
     }
@@ -176,6 +176,11 @@ mod tests {
         assert_eq!(transport.dropped_messages(), 2);
         let messages = transport.drain_signaling();
         assert_eq!(messages.len(), 2);
-        assert!(matches!(messages[0], SignalingMessage::Input(InputEvent::Text(ref s)) if s == "1"));
+        assert!(matches!(
+            messages[0],
+            SignalingMessage::Input {
+                event: InputEvent::Text(ref s)
+            } if s == "1"
+        ));
     }
 }

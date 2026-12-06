@@ -7,15 +7,16 @@
 //! provides an instant Kill-Switch stop button.
 
 use ar_host::config::HostConfig;
-use ar_host::hotkeys::{install_global_hotkeys, GlobalHotkeyGuard};
+use ar_host::hotkeys::{install_global_hotkeys_with_kill_switch, GlobalHotkeyGuard};
 use ar_host::{
-    default_pairing_bundle_for_mode, primary_usb_label, request_screen_capture_permission,
+    default_pairing_bundle_for_mode, input_control_permission, primary_usb_label,
+    request_input_control_permission, request_screen_capture_permission,
     screen_capture_permission, HostRuntimeControls, HostStatus, LinkMode, PairingBundle,
     SharedViewport,
 };
 use eframe::egui;
 use qrcode::{Color, QrCode};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -60,6 +61,7 @@ struct HostApp {
     viewport: SharedViewport,
     hotkey_guard: GlobalHotkeyGuard,
     live_bitrate_kbps: Arc<AtomicU32>,
+    remote_input_enabled: Arc<AtomicBool>,
     last_usb_poll: Instant,
     res_1080p: bool,
     fps_60: bool,
@@ -71,9 +73,14 @@ impl Default for HostApp {
     fn default() -> Self {
         let initial_bitrate = 4_000;
         let viewport = SharedViewport::new();
+        let remote_input_enabled = Arc::new(AtomicBool::new(true));
         // Register OS-native global hotkeys on the main AppKit thread so `Ctrl +`,
-        // `Ctrl -`, `Ctrl 0`, and `Ctrl+Opt+F` work even when minimized to Dock!
-        let hotkey_guard = install_global_hotkeys(viewport.clone());
+        // `Ctrl -`, `Ctrl 0`, `Ctrl+Opt+F`, and Kill-Switch `Ctrl+Shift+Opt+K` work
+        // even when minimized to Dock!
+        let hotkey_guard = install_global_hotkeys_with_kill_switch(
+            viewport.clone(),
+            Some(remote_input_enabled.clone()),
+        );
         Self {
             running: false,
             bundle: None,
@@ -86,6 +93,7 @@ impl Default for HostApp {
             viewport,
             hotkey_guard,
             live_bitrate_kbps: Arc::new(AtomicU32::new(initial_bitrate)),
+            remote_input_enabled,
             last_usb_poll: Instant::now(),
             res_1080p: false,
             fps_60: true,
@@ -140,6 +148,7 @@ impl HostApp {
             viewport: self.viewport.clone(),
             bitrate_kbps: self.live_bitrate_kbps.clone(),
             link_mode,
+            remote_input_enabled: self.remote_input_enabled.clone(),
         };
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
@@ -314,7 +323,10 @@ impl eframe::App for HostApp {
         } else if self.last_usb_poll.elapsed() >= Duration::from_secs(2) {
             self.last_usb_poll = Instant::now();
             self.last_status.usb_link = primary_usb_label();
+            self.last_status.input_permission = input_control_permission();
+            self.last_status.screen_permission = screen_capture_permission();
         }
+        self.last_status.remote_input_enabled = self.remote_input_enabled.load(Ordering::Acquire);
         ctx.request_repaint_after(Duration::from_millis(150));
 
         // In-window egui shortcuts serve as fallback on Linux or when native
@@ -397,6 +409,44 @@ impl eframe::App for HostApp {
                                 let _ = std::process::Command::new("open")
                                     .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
                                     .spawn();
+                            }
+                        });
+                        ui.add_space(12.0);
+                    }
+
+                    // Accessibility TCC permission alert for Remote Mouse & Keyboard (macOS)
+                    if !self.last_status.input_permission {
+                        brutal_card(ui, ACCENT_YELLOW, |ui| {
+                            ui.label(
+                                egui::RichText::new(if cfg!(target_os = "macos") {
+                                    "IZIN ACCESSIBILITY BELUM AKTIF (REMOTE MOUSE & KEYBOARD)"
+                                } else {
+                                    "AKSES INPUT REMOTE BELUM AKTIF (/dev/uinput)"
+                                })
+                                .strong()
+                                .size(12.5)
+                                .color(INK_BLACK),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(if cfg!(target_os = "macos") {
+                                    "Aktifkan AR Remote Desktop Host di System Settings -> Privacy & Security -> Accessibility agar HP bisa menggerakkan mouse, klik, dan mengetik di Mac."
+                                } else {
+                                    "Tambahkan user ke grup `input` atau pasang udev rule `/dev/uinput` untuk remote mouse & keyboard di Hyprland/Linux."
+                                })
+                                .size(11.0)
+                                .color(INK_BLACK),
+                            );
+                            if cfg!(target_os = "macos") {
+                                ui.add_space(8.0);
+                                if brutal_button(ui, "BUKA IZIN ACCESSIBILITY", ACCENT_MINT)
+                                    .clicked()
+                                {
+                                    let _ = request_input_control_permission();
+                                    let _ = std::process::Command::new("open")
+                                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                                        .spawn();
+                                }
                             }
                         });
                         ui.add_space(12.0);
@@ -653,6 +703,80 @@ impl eframe::App for HostApp {
                             })
                             .monospace()
                             .size(10.0)
+                            .color(INK_BLACK),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Remote Desktop Input Control & Instant Kill-Switch Card (Fase 2, F-27..F-34)
+                    let inp_enabled = self.remote_input_enabled.load(Ordering::Acquire);
+                    let inp_perm = self.last_status.input_permission;
+                    let inp_events = self.last_status.remote_input_events;
+                    brutal_card(ui, egui::Color32::WHITE, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("REMOTE MOUSE & KEYBOARD")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(INK_BLACK),
+                            );
+                            brutal_badge(
+                                ui,
+                                if inp_enabled {
+                                    "INPUT: ON"
+                                } else {
+                                    "INPUT: BLOCKED"
+                                },
+                                if inp_enabled {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_MAGENTA
+                                },
+                            );
+                            brutal_badge(
+                                ui,
+                                if inp_perm {
+                                    "IZIN: OK"
+                                } else {
+                                    "IZIN: OFF"
+                                },
+                                if inp_perm {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_ORANGE
+                                },
+                            );
+                            if inp_events > 0 {
+                                brutal_badge(
+                                    ui,
+                                    &format!("🖱 {inp_events} EV"),
+                                    ACCENT_YELLOW,
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+                        let toggle_label = if inp_enabled {
+                            "🔒 BLOKIR INPUT REMOTE SEMENTARA"
+                        } else {
+                            "▶ AKTIFKAN KEMBALI INPUT REMOTE"
+                        };
+                        let toggle_fill = if inp_enabled {
+                            ACCENT_ORANGE
+                        } else {
+                            ACCENT_MINT
+                        };
+                        if brutal_button(ui, toggle_label, toggle_fill).clicked() {
+                            self.remote_input_enabled
+                                .store(!inp_enabled, Ordering::Release);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Darurat Kill-Switch Input (global): Ctrl+Shift+Opt+K • Klik/drag/scroll/keyboard dari HP aktif saat mode REMOTE di HP menyala.",
+                            )
+                            .monospace()
+                            .size(9.8)
                             .color(INK_BLACK),
                         );
                     });

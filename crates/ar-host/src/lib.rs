@@ -4,8 +4,10 @@ pub mod config;
 pub mod hotkeys;
 
 pub use ar_capture::{SharedViewport, ViewportState, ZOOM_STEPS};
+pub use ar_input::{input_control_permission, request_input_control_permission};
 
 use ar_protocol::error::ProtocolError;
+use ar_protocol::input::InputEvent;
 use ar_protocol::pairing::{
     new_ephemeral_token, new_pin, now_ms, PairingSession, QrPayload, QR_VERSION,
 };
@@ -64,6 +66,8 @@ pub struct HostRuntimeControls {
     pub viewport: SharedViewport,
     pub bitrate_kbps: Arc<std::sync::atomic::AtomicU32>,
     pub link_mode: LinkMode,
+    /// When `false`, all inbound remote mouse/keyboard events are blocked immediately (`F-34`).
+    pub remote_input_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HostRuntimeControls {
@@ -74,6 +78,7 @@ impl HostRuntimeControls {
                 initial_bitrate_kbps.clamp(500, 30_000),
             )),
             link_mode,
+            remote_input_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 }
@@ -84,6 +89,9 @@ pub struct HostStatus {
     pub running: bool,
     pub client_connected: bool,
     pub screen_permission: bool,
+    pub input_permission: bool,
+    pub remote_input_enabled: bool,
+    pub remote_input_events: u64,
     pub lan_ip: String,
     pub port: u16,
     pub encoder_mode: EncoderMode,
@@ -107,6 +115,9 @@ impl Default for HostStatus {
             running: false,
             client_connected: false,
             screen_permission: screen_capture_permission(),
+            input_permission: input_control_permission(),
+            remote_input_enabled: true,
+            remote_input_events: 0,
             lan_ip: lan_address(),
             port: 7878,
             encoder_mode: EncoderMode::SoftwareFast,
@@ -364,8 +375,8 @@ pub fn lan_address() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_owned())
 }
 
-pub fn local_device_for_mode(config: &HostConfig, mode: LinkMode) -> DeviceInfo {
-    let os = if cfg!(target_os = "macos") {
+pub fn host_os() -> HostOs {
+    if cfg!(target_os = "macos") {
         HostOs::MacOS
     } else if cfg!(target_os = "linux") {
         HostOs::Linux
@@ -373,7 +384,11 @@ pub fn local_device_for_mode(config: &HostConfig, mode: LinkMode) -> DeviceInfo 
         HostOs::Windows
     } else {
         HostOs::Unknown
-    };
+    }
+}
+
+pub fn local_device_for_mode(config: &HostConfig, mode: LinkMode) -> DeviceInfo {
+    let os = host_os();
     DeviceInfo {
         device_id: config.host_name.clone(),
         name: config.host_name.clone(),
@@ -508,6 +523,11 @@ pub async fn run_with_session_controls(
     let viewport = controls.viewport.clone();
     let live_bitrate = controls.bitrate_kbps.clone();
     let link_mode = controls.link_mode;
+    let remote_input_enabled = controls.remote_input_enabled.clone();
+    let input_dispatcher = Arc::new(RemoteInputDispatcher::new(
+        viewport.clone(),
+        remote_input_enabled.clone(),
+    ));
 
     let device = local_device_for_mode(&config, link_mode);
     let primary_ip = device
@@ -542,6 +562,9 @@ pub async fn run_with_session_controls(
         running: true,
         client_connected: false,
         screen_permission: screen_capture_permission(),
+        input_permission: input_control_permission(),
+        remote_input_enabled: remote_input_enabled.load(Ordering::Acquire),
+        remote_input_events: 0,
         lan_ip: primary_ip.clone(),
         port: config.port,
         encoder_mode: EncoderMode::SoftwareFast,
@@ -559,16 +582,21 @@ pub async fn run_with_session_controls(
     let hotkey_task = hotkeys::spawn_hotkey_listener(viewport.clone(), shutdown_rx.clone());
 
     // Auto-refresh QR & 6-digit PIN whenever expired, already consumed, manually
-    // requested by GUI, OR when a USB cable / tethering interface is hot-plugged!
+    // requested by GUI, OR when a USB cable / tethering interface is hot-plugged;
+    // also broadcasts live Accessibility & Remote Input status changes (`F-34`).
     let rot_state = state.clone();
     let rot_config = config.clone();
     let rot_status = status_tx.clone();
     let mut rot_shutdown = shutdown_rx.clone();
+    let rot_remote_enabled = remote_input_enabled.clone();
+    let rot_dispatcher = input_dispatcher.clone();
     let pairing_rotator = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut refresh_closed = false;
         let mut last_usb = initial_usb;
+        let mut last_input_enabled = rot_remote_enabled.load(Ordering::Acquire);
+        let mut last_input_perm = input_control_permission();
         loop {
             let manual_trigger = tokio::select! {
                 _ = rot_shutdown.changed() => {
@@ -587,6 +615,33 @@ pub async fn run_with_session_controls(
                 }
                 _ = tick.tick() => false,
             };
+
+            let cur_input_enabled = rot_remote_enabled.load(Ordering::Acquire);
+            let cur_input_perm = input_control_permission();
+            let cur_events = rot_dispatcher.event_count();
+            if cur_input_enabled != last_input_enabled || cur_input_perm != last_input_perm {
+                if !cur_input_enabled && last_input_enabled {
+                    rot_dispatcher.release_all();
+                }
+                last_input_enabled = cur_input_enabled;
+                last_input_perm = cur_input_perm;
+                rot_status.send_modify(|s| {
+                    s.input_permission = cur_input_perm;
+                    s.remote_input_enabled = cur_input_enabled;
+                    s.remote_input_events = cur_events;
+                });
+                rot_state
+                    .broadcast(SignalingMessage::InputStatus {
+                        enabled: cur_input_enabled,
+                        accessibility_granted: cur_input_perm,
+                        host_os: host_os(),
+                    })
+                    .await;
+            } else {
+                rot_status.send_modify(|s| {
+                    s.remote_input_events = cur_events;
+                });
+            }
 
             let current_usb = primary_usb_label();
             let usb_changed = current_usb != last_usb;
@@ -650,11 +705,18 @@ pub async fn run_with_session_controls(
     let rtc_status = status_tx.clone();
     let rtc_viewport = viewport.clone();
     let rtc_bitrate = live_bitrate.clone();
+    let rtc_dispatcher = input_dispatcher.clone();
+    let rtc_remote_enabled = remote_input_enabled.clone();
     let rtc_task = tokio::spawn(async move {
+        let mut input_dc_task: Option<tokio::task::JoinHandle<()>> = None;
         while let Some(message) = host_rx.recv().await {
             match message {
                 SignalingMessage::Hello { device: client_dev } => {
                     println!("[webrtc] client hello from '{}' — creating Offer", client_dev.name);
+                    if let Some(old_task) = input_dc_task.take() {
+                        old_task.abort();
+                    }
+                    rtc_dispatcher.release_all();
                     let previous = rtc_peer.write().ok().and_then(|mut g| g.take());
                     if let Some(old) = previous {
                         old.close().await;
@@ -682,6 +744,24 @@ pub async fn run_with_session_controls(
                             match candidate.create_offer().await {
                                 Ok(offer_sdp) => {
                                     let peer = Arc::new(candidate);
+                                    // Pump ultra-low-latency remote input arriving on `input-fast`
+                                    // and `ctrl-reliable` DataChannels directly into `ar-input`.
+                                    if let Some(mut dc_rx) = peer.take_incoming().await {
+                                        let disp = rtc_dispatcher.clone();
+                                        let st = rtc_status.clone();
+                                        input_dc_task = Some(tokio::spawn(async move {
+                                            while let Some((_label, bytes)) = dc_rx.recv().await {
+                                                if let Some(ev) = decode_input_payload(&bytes) {
+                                                    if let Err(msg) = disp.dispatch(ev) {
+                                                        st.send_modify(|s| {
+                                                            s.input_permission = input_control_permission();
+                                                            s.last_event = msg;
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }));
+                                    }
                                     if let Ok(mut g) = rtc_peer.write() {
                                         *g = Some(peer);
                                     }
@@ -717,19 +797,31 @@ pub async fn run_with_session_controls(
                                 let st = rtc_status.clone();
                                 let vp_sync = rtc_viewport.clone();
                                 let sig_sync = rtc_state.clone();
+                                let inp_en = rtc_remote_enabled.clone();
                                 tokio::spawn(async move {
                                     if peer_wait.wait_connected(Duration::from_secs(10)).await {
                                         println!("[webrtc] peer CONNECTED — requesting immediate IDR keyframes");
                                         kf.store(true, Ordering::Release);
                                         let snap = vp_sync.snapshot();
+                                        let acc_ok = input_control_permission();
+                                        let en = inp_en.load(Ordering::Acquire);
                                         sig_sync
                                             .broadcast(SignalingMessage::ViewportStatus {
                                                 zoom: snap.zoom,
                                                 follow_cursor: snap.follow_cursor,
                                             })
                                             .await;
+                                        sig_sync
+                                            .broadcast(SignalingMessage::InputStatus {
+                                                enabled: en,
+                                                accessibility_granted: acc_ok,
+                                                host_os: host_os(),
+                                            })
+                                            .await;
                                         st.send_modify(|s| {
                                             s.client_connected = true;
+                                            s.input_permission = acc_ok;
+                                            s.remote_input_enabled = en;
                                             s.zoom = snap.zoom;
                                             s.follow_cursor = snap.follow_cursor;
                                             s.last_event = "Client connected — streaming H.264 + Opus".to_owned();
@@ -784,6 +876,10 @@ pub async fn run_with_session_controls(
                         );
                     }
                     ControlCommand::Disconnect | ControlCommand::KillSwitch => {
+                        if let Some(old_task) = input_dc_task.take() {
+                            old_task.abort();
+                        }
+                        rtc_dispatcher.release_all();
                         let previous = rtc_peer.write().ok().and_then(|mut g| g.take());
                         if let Some(old) = previous {
                             old.close().await;
@@ -795,6 +891,14 @@ pub async fn run_with_session_controls(
                     }
                     _ => {}
                 },
+                SignalingMessage::Input { event } => {
+                    if let Err(msg) = rtc_dispatcher.dispatch(event) {
+                        rtc_status.send_modify(|s| {
+                            s.input_permission = input_control_permission();
+                            s.last_event = msg;
+                        });
+                    }
+                }
                 SignalingMessage::Ping { nonce } => {
                     rtc_state
                         .broadcast(SignalingMessage::Pong { nonce })
@@ -1190,6 +1294,7 @@ pub async fn run_with_session_controls(
             .await;
 
     // Clean teardown on Kill-Switch / shutdown.
+    input_dispatcher.release_all();
     state.revoke_all().await;
     let remaining = peer_slot.write().ok().and_then(|mut g| g.take());
     if let Some(peer) = remaining {
@@ -1211,6 +1316,112 @@ pub async fn run_with_session_controls(
     });
 
     result.map_err(HostError::from)
+}
+
+/// Thread-safe zoom-aware remote input injector shared by WebRTC DataChannels
+/// (`input-fast` / `ctrl-reliable`) and the WebSocket signaling fallback.
+struct RemoteInputDispatcher {
+    injector: std::sync::Mutex<Box<dyn ar_input::InputInjector>>,
+    viewport: SharedViewport,
+    enabled: Arc<std::sync::atomic::AtomicBool>,
+    events_count: std::sync::atomic::AtomicU64,
+    last_err_log: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl RemoteInputDispatcher {
+    fn new(
+        viewport: SharedViewport,
+        enabled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            injector: std::sync::Mutex::new(ar_input::create_platform_injector()),
+            viewport,
+            enabled,
+            events_count: std::sync::atomic::AtomicU64::new(0),
+            last_err_log: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn event_count(&self) -> u64 {
+        self.events_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn release_all(&self) {
+        if let Ok(mut inj) = self.injector.lock() {
+            inj.release_all();
+        }
+    }
+
+    fn dispatch(&self, event: InputEvent) -> Result<(), String> {
+        if !self.enabled.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        // Transform coordinates cleanly through the live Host Viewport Zoom so
+        // Direct-Touch taps on a zoomed screen land on the exact pixel tapped!
+        let mapped = match event {
+            InputEvent::MouseMoveAbs { x, y } => {
+                let (dx, dy) = self.viewport.map_viewport_to_display(x, y);
+                InputEvent::MouseMoveAbs { x: dx, y: dy }
+            }
+            InputEvent::MouseMoveRel { dx, dy } => {
+                let (sdx, sdy) = self.viewport.scale_relative_delta(dx, dy);
+                InputEvent::MouseMoveRel { dx: sdx, dy: sdy }
+            }
+            other => other,
+        };
+        let res = match self.injector.lock() {
+            Ok(mut inj) => inj.inject(mapped),
+            Err(_) => return Ok(()),
+        };
+        match res {
+            Ok(()) => {
+                self.events_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            Err(err) => {
+                let should_report = self
+                    .last_err_log
+                    .lock()
+                    .map(|mut slot| {
+                        let now = std::time::Instant::now();
+                        let emit = slot
+                            .map(|prev| now.duration_since(prev) >= std::time::Duration::from_secs(3))
+                            .unwrap_or(true);
+                        if emit {
+                            *slot = Some(now);
+                        }
+                        emit
+                    })
+                    .unwrap_or(false);
+                if should_report {
+                    eprintln!("[input] {err}");
+                    Err(format!("Remote input: {err}"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// Decode a remote input payload from WebRTC DataChannel (`input-fast` / `ctrl-reliable`).
+/// Accepts raw `InputEvent` JSON, wrapped `SignalingMessage::Input` JSON, or compact `bincode`.
+pub fn decode_input_payload(bytes: &[u8]) -> Option<InputEvent> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'{' {
+        if let Ok(ev) = serde_json::from_slice::<InputEvent>(bytes) {
+            return Some(ev);
+        }
+        if let Ok(ar_protocol::signaling::SignalingMessage::Input { event }) =
+            serde_json::from_slice::<ar_protocol::signaling::SignalingMessage>(bytes)
+        {
+            return Some(event);
+        }
+    }
+    ar_protocol::decode::<InputEvent>(bytes).ok()
 }
 
 #[cfg(test)]
@@ -1273,5 +1484,32 @@ mod tests {
 
         assert!(classify_usb_interface("en0", Ipv4Addr::new(192, 168, 0, 101)).is_none());
         assert!(classify_usb_interface("feth2572", Ipv4Addr::new(10, 87, 117, 36)).is_none());
+    }
+
+    #[test]
+    fn decode_input_payload_accepts_raw_json_wrapped_json_and_bincode() {
+        use ar_protocol::input::{ButtonAction, MouseButton, Shortcut};
+
+        let raw = br#"{"mouse_move_rel":{"dx":0.05,"dy":-0.03}}"#;
+        assert!(matches!(
+            decode_input_payload(raw),
+            Some(InputEvent::MouseMoveRel { .. })
+        ));
+
+        let wrapped =
+            br#"{"type":"input","event":{"mouse_button":{"button":"left","action":"down"}}}"#;
+        assert_eq!(
+            decode_input_payload(wrapped),
+            Some(InputEvent::MouseButton {
+                button: MouseButton::Left,
+                action: ButtonAction::Down,
+            })
+        );
+
+        let bin = ar_protocol::encode(&InputEvent::Shortcut(Shortcut::Copy)).unwrap();
+        assert_eq!(
+            decode_input_payload(&bin),
+            Some(InputEvent::Shortcut(Shortcut::Copy))
+        );
     }
 }

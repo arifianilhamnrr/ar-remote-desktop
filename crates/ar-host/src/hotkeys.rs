@@ -15,6 +15,7 @@
 
 use ar_capture::{SharedViewport, ViewportState};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -73,9 +74,19 @@ impl Drop for GlobalHotkeyGuard {
 /// even when the window is minimized to the Dock or behind other apps.
 #[must_use]
 pub fn install_global_hotkeys(viewport: SharedViewport) -> GlobalHotkeyGuard {
+    install_global_hotkeys_with_kill_switch(viewport, None)
+}
+
+/// Install OS-native global hotkeys including the emergency Remote Input
+/// Kill-Switch (`Ctrl + Shift + Opt + K` on macOS, `F-34`).
+#[must_use]
+pub fn install_global_hotkeys_with_kill_switch(
+    viewport: SharedViewport,
+    remote_input_enabled: Option<Arc<AtomicBool>>,
+) -> GlobalHotkeyGuard {
     #[cfg(target_os = "macos")]
     {
-        match macos_carbon::CarbonHotkeys::install(viewport) {
+        match macos_carbon::CarbonHotkeys::install(viewport, remote_input_enabled) {
             Ok(carbon) => {
                 NATIVE_GLOBAL_HOTKEYS_ACTIVE.store(true, Ordering::Release);
                 println!(
@@ -99,7 +110,7 @@ pub fn install_global_hotkeys(viewport: SharedViewport) -> GlobalHotkeyGuard {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = viewport;
+        let _ = (viewport, remote_input_enabled);
         GlobalHotkeyGuard { active: false }
     }
 }
@@ -109,7 +120,8 @@ mod macos_carbon {
     use super::HotkeyAction;
     use ar_capture::SharedViewport;
     use std::ffi::c_void;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     const K_EVENT_CLASS_KEYBOARD: u32 = 0x6b65_7962; // 'keyb'
     const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
@@ -174,9 +186,14 @@ mod macos_carbon {
     }
 
     static ACTIVE_VIEWPORT: OnceLock<Mutex<Option<SharedViewport>>> = OnceLock::new();
+    static ACTIVE_REMOTE_INPUT: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
 
     fn viewport_slot() -> &'static Mutex<Option<SharedViewport>> {
         ACTIVE_VIEWPORT.get_or_init(|| Mutex::new(None))
+    }
+
+    fn remote_input_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+        ACTIVE_REMOTE_INPUT.get_or_init(|| Mutex::new(None))
     }
 
     fn action_for_id(id: u32) -> Option<HotkeyAction> {
@@ -205,7 +222,16 @@ mod macos_carbon {
             (&mut hk_id as *mut EventHotKeyID).cast::<c_void>(),
         );
         if status == 0 && hk_id.signature == HOTKEY_SIGNATURE {
-            if let Some(action) = action_for_id(hk_id.id) {
+            if hk_id.id == 10 {
+                if let Some(flag) = remote_input_slot().lock().ok().and_then(|g| g.clone()) {
+                    let next = !flag.load(Ordering::Acquire);
+                    flag.store(next, Ordering::Release);
+                    println!(
+                        "[hotkey/carbon] Ctrl+Shift+Opt+K -> remote_input={}",
+                        if next { "ENABLED" } else { "BLOCKED (KILL-SWITCH)" }
+                    );
+                }
+            } else if let Some(action) = action_for_id(hk_id.id) {
                 let maybe_vp = viewport_slot().lock().ok().and_then(|g| g.clone());
                 if let Some(vp) = maybe_vp {
                     let next = action.apply(&vp);
@@ -230,9 +256,15 @@ mod macos_carbon {
     unsafe impl Send for CarbonHotkeys {}
 
     impl CarbonHotkeys {
-        pub fn install(viewport: SharedViewport) -> Result<Self, String> {
+        pub fn install(
+            viewport: SharedViewport,
+            remote_input_enabled: Option<Arc<AtomicBool>>,
+        ) -> Result<Self, String> {
             if let Ok(mut guard) = viewport_slot().lock() {
                 *guard = Some(viewport);
+            }
+            if let Ok(mut guard) = remote_input_slot().lock() {
+                *guard = remote_input_enabled;
             }
 
             let target = unsafe { GetApplicationEventTarget() };
@@ -268,8 +300,9 @@ mod macos_carbon {
                 (5, 0x1B, CONTROL_KEY | SHIFT_KEY),   // Ctrl + Shift + -
                 (6, 0x4E, CONTROL_KEY),               // Ctrl + Numpad -
                 (7, 0x1D, CONTROL_KEY),               // Ctrl + 0
-                (8, 0x52, CONTROL_KEY),               // Ctrl + Numpad 0
-                (9, 0x03, CONTROL_KEY | OPTION_KEY),  // Ctrl + Opt + F
+                (8, 0x52, CONTROL_KEY),                           // Ctrl + Numpad 0
+                (9, 0x03, CONTROL_KEY | OPTION_KEY),              // Ctrl + Opt + F
+                (10, 0x28, CONTROL_KEY | SHIFT_KEY | OPTION_KEY), // Ctrl + Shift + Opt + K (Input Kill-Switch)
             ];
 
             let mut hotkey_refs = Vec::with_capacity(BINDINGS.len());
@@ -310,6 +343,9 @@ mod macos_carbon {
     impl Drop for CarbonHotkeys {
         fn drop(&mut self) {
             if let Ok(mut guard) = viewport_slot().lock() {
+                *guard = None;
+            }
+            if let Ok(mut guard) = remote_input_slot().lock() {
                 *guard = None;
             }
             for hk in self.hotkey_refs.drain(..) {

@@ -107,7 +107,8 @@ impl PeerConnectionEventHandler for PeerHandler {
 pub struct WebRtcPeer {
     peer: Arc<dyn PeerConnection>,
     channels: HashMap<String, Arc<dyn DataChannel>>,
-    incoming: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
+    incoming_tx: mpsc::UnboundedSender<(String, Vec<u8>)>,
+    incoming: Mutex<Option<mpsc::UnboundedReceiver<(String, Vec<u8>)>>>,
     video_track: Option<Arc<TrackLocalStaticRTP>>,
     video_sender: Option<Arc<dyn RtpSender>>,
     video_payloader: Mutex<H264Payloader>,
@@ -145,7 +146,7 @@ impl WebRtcPeer {
         let connected_notify = Arc::new(Notify::new());
 
         let handler = Arc::new(PeerHandler {
-            incoming: incoming_tx,
+            incoming: incoming_tx.clone(),
             gather_complete: gather_complete.clone(),
             gather_done: gather_done.clone(),
             connected: connected.clone(),
@@ -232,7 +233,8 @@ impl WebRtcPeer {
         Ok(Self {
             peer,
             channels: HashMap::new(),
-            incoming: incoming_rx,
+            incoming_tx,
+            incoming: Mutex::new(Some(incoming_rx)),
             video_track: None,
             video_sender: None,
             video_payloader: Mutex::new(H264Payloader::default()),
@@ -289,6 +291,23 @@ impl WebRtcPeer {
                 .create_data_channel(label, config)
                 .await
                 .map_err(|e| TransportError::Signaling(format!("data channel {label}: {e}")))?;
+            // Pump inbound client->host messages (e.g. remote mouse/keyboard over
+            // `input-fast` / `ctrl-reliable`) into the shared incoming receiver.
+            let rx_channel = channel.clone();
+            let incoming_tx = self.incoming_tx.clone();
+            let label_owned = label.to_owned();
+            tokio::spawn(async move {
+                while let Some(event) = rx_channel.poll().await {
+                    if let DataChannelEvent::OnMessage(message) = event {
+                        if incoming_tx
+                            .send((label_owned.clone(), message.data.to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            });
             self.channels.insert(label.to_owned(), channel);
         }
         Ok(())
@@ -591,8 +610,16 @@ impl WebRtcPeer {
             .map_err(|e| TransportError::Signaling(format!("send {label}: {e}")))
     }
 
+    /// Take ownership of the inbound DataChannel message stream (used by the
+    /// Host daemon to dispatch `input-fast` / `ctrl-reliable` remote input).
+    pub async fn take_incoming(&self) -> Option<mpsc::UnboundedReceiver<(String, Vec<u8>)>> {
+        self.incoming.lock().await.take()
+    }
+
     pub async fn recv(&mut self, timeout: Duration) -> Option<(String, Vec<u8>)> {
-        tokio::time::timeout(timeout, self.incoming.recv())
+        let mut guard = self.incoming.lock().await;
+        let rx = guard.as_mut()?;
+        tokio::time::timeout(timeout, rx.recv())
             .await
             .ok()
             .flatten()

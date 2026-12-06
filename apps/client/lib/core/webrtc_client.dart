@@ -5,6 +5,7 @@ import 'dart:ui' show VoidCallback;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../features/remote/remote_control_kit.dart' show RemoteInputSink;
 import '../src/bridge/generated/api.dart' show TelemetryDto;
 import 'ios_system_bridge.dart';
 
@@ -13,9 +14,9 @@ import 'ios_system_bridge.dart';
 /// Connects to the authenticated host signaling endpoint
 /// (`ws://<ip>:<port>/signal?token=<sessionToken>`), sends `hello`, receives the
 /// host's SDP Offer (H.264 video + Opus stereo audio + 3 DataChannels), replies
-/// with SDP Answer + trickle ICE candidates, and exposes live telemetry and
-/// audio controls.
-class WebrtcClient {
+/// with SDP Answer + trickle ICE candidates, and exposes live telemetry, audio,
+/// and ultra-low-latency Remote Desktop input (`input-fast` / `ctrl-reliable`).
+class WebrtcClient implements RemoteInputSink {
   WebrtcClient({
     required this.hostIp,
     this.hostIps = const <String>[],
@@ -26,6 +27,7 @@ class WebrtcClient {
     this.onTelemetry,
     this.onStatusChanged,
     this.onViewportChanged,
+    this.onInputStatusChanged,
   });
 
   final String hostIp;
@@ -37,9 +39,16 @@ class WebrtcClient {
   final void Function(TelemetryDto telemetry)? onTelemetry;
   final void Function(String status)? onStatusChanged;
   final void Function(double zoom, bool followCursor)? onViewportChanged;
+  final void Function({
+    required bool enabled,
+    required bool accessibilityGranted,
+    required String hostOs,
+  })? onInputStatusChanged;
 
   final RTCVideoRenderer renderer = RTCVideoRenderer();
   RTCPeerConnection? _peer;
+  RTCDataChannel? _inputFastChannel;
+  RTCDataChannel? _ctrlReliableChannel;
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
   MediaStream? _remoteVideoStream;
@@ -50,6 +59,9 @@ class WebrtcClient {
   DateTime? _lastPingSentAt;
   int _latestRttMs = 0;
   String? _connectedIp;
+  bool _hostInputEnabled = true;
+  bool _hostAccessibilityGranted = true;
+  String _hostOs = 'macos';
   bool _disposed = false;
 
   bool get hasStream => renderer.srcObject != null;
@@ -57,6 +69,12 @@ class WebrtcClient {
   int get latestRttMs => _latestRttMs;
   String get activeHostIp => _connectedIp ?? hostIp;
   bool get isUsbConnection => isUsbHostIp(activeHostIp);
+  bool get hostInputEnabled => _hostInputEnabled;
+  bool get hostAccessibilityGranted => _hostAccessibilityGranted;
+  String get hostOs => _hostOs;
+  bool get isInputDataChannelOpen =>
+      _inputFastChannel?.state == RTCDataChannelState.RTCDataChannelOpen ||
+      _ctrlReliableChannel?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   static bool isUsbHostIp(String ip) =>
       ip.startsWith('172.20.10.') ||
@@ -109,6 +127,17 @@ class WebrtcClient {
       'iceServers': <Map<String, dynamic>>[],
       'sdpSemantics': 'unified-plan',
     });
+
+    // Bind Host-created DataChannels (`input-fast` unordered UDP for smooth
+    // mouse motion, `ctrl-reliable` ordered SCTP for clicks/keys/shortcuts).
+    _peer!.onDataChannel = (RTCDataChannel ch) {
+      if (_disposed) return;
+      if (ch.label == 'input-fast') {
+        _inputFastChannel = ch;
+      } else if (ch.label == 'ctrl-reliable') {
+        _ctrlReliableChannel = ch;
+      }
+    };
 
     _peer!.onIceCandidate = (candidate) {
       final raw = candidate.candidate;
@@ -241,6 +270,16 @@ class WebrtcClient {
           final zoom = (message['zoom'] as num?)?.toDouble() ?? 1.0;
           final follow = (message['follow_cursor'] as bool?) ?? true;
           onViewportChanged?.call(zoom.clamp(1.0, 4.0), follow);
+        case 'input_status':
+          _hostInputEnabled = (message['enabled'] as bool?) ?? true;
+          _hostAccessibilityGranted =
+              (message['accessibility_granted'] as bool?) ?? true;
+          _hostOs = (message['host_os'] as String?) ?? 'macos';
+          onInputStatusChanged?.call(
+            enabled: _hostInputEnabled,
+            accessibilityGranted: _hostAccessibilityGranted,
+            hostOs: _hostOs,
+          );
         case 'error':
           _emitStatus('HOST ERROR: ${message['message'] ?? 'unknown'}');
         default:
@@ -306,6 +345,125 @@ class WebrtcClient {
     }
   }
 
+  void _sendInputEvent(Map<String, dynamic> event, {bool fast = false}) {
+    if (_disposed) return;
+    final preferred = fast ? _inputFastChannel : _ctrlReliableChannel;
+    if (preferred != null &&
+        preferred.state == RTCDataChannelState.RTCDataChannelOpen) {
+      try {
+        preferred.send(RTCDataChannelMessage(jsonEncode(event)));
+        return;
+      } catch (_) {
+        // Fall through to reliable WebSocket path.
+      }
+    }
+    _sendJson(<String, dynamic>{
+      'type': 'input',
+      'event': event,
+    });
+  }
+
+  @override
+  void sendMouseMoveAbs(double x, double y) {
+    _sendInputEvent(
+      <String, dynamic>{
+        'mouse_move_abs': <String, dynamic>{
+          'x': x.clamp(0.0, 1.0),
+          'y': y.clamp(0.0, 1.0),
+        },
+      },
+      fast: true,
+    );
+  }
+
+  @override
+  void sendMouseMoveRel(double dx, double dy) {
+    _sendInputEvent(
+      <String, dynamic>{
+        'mouse_move_rel': <String, dynamic>{
+          'dx': dx.clamp(-1.0, 1.0),
+          'dy': dy.clamp(-1.0, 1.0),
+        },
+      },
+      fast: true,
+    );
+  }
+
+  @override
+  void sendMouseButton(String button, {required bool down}) {
+    _sendInputEvent(<String, dynamic>{
+      'mouse_button': <String, dynamic>{
+        'button': button,
+        'action': down ? 'down' : 'up',
+      },
+    });
+  }
+
+  @override
+  void sendMouseClick(String button) {
+    sendMouseButton(button, down: true);
+    sendMouseButton(button, down: false);
+  }
+
+  @override
+  void sendDoubleClick() {
+    sendMouseClick('left');
+    Future<void>.delayed(const Duration(milliseconds: 55), () {
+      if (!_disposed) sendMouseClick('left');
+    });
+  }
+
+  @override
+  void sendMouseScroll(int dx, int dy) {
+    _sendInputEvent(
+      <String, dynamic>{
+        'mouse_scroll': <String, dynamic>{'dx': dx, 'dy': dy},
+      },
+      fast: true,
+    );
+  }
+
+  @override
+  void sendKeyTap(
+    int hidKeycode, {
+    bool ctrl = false,
+    bool shift = false,
+    bool alt = false,
+    bool meta = false,
+  }) {
+    final mods = <String, dynamic>{
+      'ctrl': ctrl,
+      'shift': shift,
+      'alt': alt,
+      'meta': meta,
+    };
+    _sendInputEvent(<String, dynamic>{
+      'key': <String, dynamic>{
+        'keycode': hidKeycode,
+        'action': 'down',
+        'modifiers': mods,
+      },
+    });
+    _sendInputEvent(<String, dynamic>{
+      'key': <String, dynamic>{
+        'keycode': hidKeycode,
+        'action': 'up',
+        'modifiers': mods,
+      },
+    });
+  }
+
+  @override
+  void sendText(String text) {
+    if (text.isEmpty) return;
+    _sendInputEvent(<String, dynamic>{'text': text});
+  }
+
+  @override
+  void sendShortcut(String shortcut) {
+    _sendInputEvent(<String, dynamic>{'shortcut': shortcut});
+  }
+
   void _sendJson(Map<String, dynamic> payload) {
     if (_disposed || _channel == null) return;
     try {
@@ -325,10 +483,18 @@ class WebrtcClient {
     } catch (_) {}
     await _subscription?.cancel();
     await _channel?.sink.close();
+    try {
+      await _inputFastChannel?.close();
+    } catch (_) {}
+    try {
+      await _ctrlReliableChannel?.close();
+    } catch (_) {}
     await _peer?.close();
     await _remoteVideoStream?.dispose();
     await _remoteAudioStream?.dispose();
     await renderer.dispose();
+    _inputFastChannel = null;
+    _ctrlReliableChannel = null;
     _peer = null;
     _channel = null;
     _remoteVideoStream = null;

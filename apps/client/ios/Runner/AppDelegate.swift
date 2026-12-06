@@ -11,6 +11,8 @@ import WebKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var interruptionObserver: NSObjectProtocol?
+  private var routeChangeObserver: NSObjectProtocol?
+  private var mediaResetObserver: NSObjectProtocol?
   private var activeBonjourBrowser: BonjourHostScanner?
   private let micMeter = MicLevelMonitor()
   private var segmentedCamera: SegmentedCameraController?
@@ -193,18 +195,50 @@ import WebKit
   }
 
   private func installInterruptionRecovery() {
-    if interruptionObserver != nil { return }
-    interruptionObserver = NotificationCenter.default.addObserver(
-      forName: AVAudioSession.interruptionNotification,
-      object: AVAudioSession.sharedInstance(),
-      queue: .main
-    ) { [weak self] notification in
-      guard
-        let userInfo = notification.userInfo,
-        let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
-        let type = AVAudioSession.InterruptionType(rawValue: rawType)
-      else { return }
-      if type == .ended {
+    let center = NotificationCenter.default
+    let session = AVAudioSession.sharedInstance()
+    if interruptionObserver == nil {
+      interruptionObserver = center.addObserver(
+        forName: AVAudioSession.interruptionNotification,
+        object: session,
+        queue: .main
+      ) { [weak self] notification in
+        guard
+          let userInfo = notification.userInfo,
+          let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+          let type = AVAudioSession.InterruptionType(rawValue: rawType)
+        else { return }
+        if type == .ended {
+          self?.configureReplayKitAudioSession()
+        }
+      }
+    }
+    if routeChangeObserver == nil {
+      routeChangeObserver = center.addObserver(
+        forName: AVAudioSession.routeChangeNotification,
+        object: session,
+        queue: .main
+      ) { [weak self] notification in
+        guard
+          let userInfo = notification.userInfo,
+          let rawReason = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+          let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
+        else { return }
+        // Recover seamlessly when Bluetooth/TWS disconnects, plugs in, or ReplayKit overrides category.
+        switch reason {
+        case .oldDeviceUnavailable, .newDeviceAvailable, .categoryChange:
+          self?.configureReplayKitAudioSession()
+        default:
+          break
+        }
+      }
+    }
+    if mediaResetObserver == nil {
+      mediaResetObserver = center.addObserver(
+        forName: AVAudioSession.mediaServicesWereResetNotification,
+        object: session,
+        queue: .main
+      ) { [weak self] _ in
         self?.configureReplayKitAudioSession()
       }
     }

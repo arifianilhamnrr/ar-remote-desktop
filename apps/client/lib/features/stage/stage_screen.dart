@@ -15,6 +15,7 @@ import '../chat/live_chat_service.dart';
 import '../facecam/facecam_controller.dart';
 import '../facecam/facecam_shapes.dart';
 import '../facecam/studio_preset.dart';
+import '../remote/remote_control_kit.dart';
 
 /// Layar 2 — Live Stage (streaming & customizable Neobrutalism Facecam canvas).
 ///
@@ -32,6 +33,7 @@ class StageScreen extends StatefulWidget {
     this.sessionToken,
     this.enableLiveCamera = true,
     this.presetStore,
+    this.debugInputSink,
   });
 
   final TelemetryDto telemetry;
@@ -42,6 +44,7 @@ class StageScreen extends StatefulWidget {
   final String? sessionToken;
   final bool enableLiveCamera;
   final StudioPresetStore? presetStore;
+  final RemoteInputSink? debugInputSink;
 
   @override
   State<StageScreen> createState() => _StageScreenState();
@@ -62,6 +65,20 @@ class _StageScreenState extends State<StageScreen> {
 
   bool _cleanMode = false;
   bool _remoteMode = false;
+  RemotePointerMode _pointerMode = RemotePointerMode.touchpad;
+  double _pointerSensitivity = 1.4;
+  bool _dragLocked = false;
+  bool _trackpadOpen = false;
+  bool _keyboardOpen = false;
+  bool _quickKeysOpen = false;
+  bool _hostInputEnabled = true;
+  bool _hostAccessibilityGranted = true;
+  String _hostOs = 'macos';
+  RemoteClickPulse? _clickPulse;
+  Timer? _pulseTimer;
+
+  RemoteInputSink? get _activeInputSink => widget.debugInputSink ?? _client;
+  bool get _isMacHost => _hostOs == 'macos' || _hostOs == 'mac_os';
   /// Default OFF so connecting to the laptop never turns on the iPhone camera automatically.
   bool _camOn = false;
   bool _safeArea = false;
@@ -342,6 +359,19 @@ class _StageScreenState extends State<StageScreen> {
           });
         }
       },
+      onInputStatusChanged: ({
+        required bool enabled,
+        required bool accessibilityGranted,
+        required String hostOs,
+      }) {
+        if (mounted) {
+          setState(() {
+            _hostInputEnabled = enabled;
+            _hostAccessibilityGranted = accessibilityGranted;
+            _hostOs = hostOs;
+          });
+        }
+      },
     );
     _client = client;
     try {
@@ -361,6 +391,10 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   void dispose() {
+    _pulseTimer?.cancel();
+    if (_dragLocked) {
+      _activeInputSink?.sendMouseButton('left', down: false);
+    }
     SystemChrome.setPreferredOrientations(const []);
     IosSystemBridge.stopMicMeter();
     IosSystemBridge.setWakelock(false);
@@ -368,6 +402,101 @@ class _StageScreenState extends State<StageScreen> {
     _client?.dispose();
     _facecam.dispose();
     super.dispose();
+  }
+
+  void _setRemoteMode(bool enabled) {
+    if (!enabled && _dragLocked) {
+      _activeInputSink?.sendMouseButton('left', down: false);
+    }
+    setState(() {
+      _remoteMode = enabled;
+      if (!enabled) {
+        _dragLocked = false;
+        _trackpadOpen = false;
+        _keyboardOpen = false;
+        _quickKeysOpen = false;
+      }
+    });
+    if (enabled && !_hostAccessibilityGranted) {
+      _hint(
+        _isMacHost
+            ? 'Aktifkan izin Accessibility di Mac (System Settings -> Privacy -> Accessibility).'
+            : 'Aktifkan izin remote input (/dev/uinput) di laptop Host.',
+      );
+    }
+  }
+
+  void _toggleDragLock() {
+    final next = !_dragLocked;
+    setState(() => _dragLocked = next);
+    _activeInputSink?.sendMouseButton('left', down: next);
+    HapticFeedback.lightImpact();
+  }
+
+  void _cyclePointerSensitivity() {
+    const steps = <double>[0.8, 1.4, 2.0, 2.8];
+    final idx = steps.indexWhere((s) => (s - _pointerSensitivity).abs() < 0.05);
+    final next = steps[(idx + 1) % steps.length];
+    setState(() => _pointerSensitivity = next);
+  }
+
+  void _triggerClickPulse(RemoteClickPulse pulse) {
+    _pulseTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _clickPulse = pulse);
+    _pulseTimer = Timer(const Duration(milliseconds: 240), () {
+      if (mounted) setState(() => _clickPulse = null);
+    });
+  }
+
+  void _adjustHostZoomBy(double delta) {
+    final nextZoom = delta == 0
+        ? 1.0
+        : (_hostZoom + delta).clamp(1.0, 4.0);
+    final follow = nextZoom > 1.01 ? true : _hostFollowCursor;
+    setState(() {
+      _hostZoom = nextZoom;
+      _hostFollowCursor = follow;
+    });
+    _client?.setHostViewport(zoom: nextZoom, followCursor: follow);
+  }
+
+  void _showAccessibilityHelp() {
+    showBrutalSheet<void>(
+      context: context,
+      maxHeightFraction: 0.48,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              !_hostInputEnabled
+                  ? 'INPUT REMOTE DIBLOKIR DI HOST'
+                  : 'AKTIFKAN IZIN REMOTE CONTROL',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              !_hostInputEnabled
+                  ? 'Kill-Switch input di laptop sedang aktif. Tekan "AKTIFKAN KEMBALI INPUT REMOTE" di jendela AR Remote Desktop Host (atau tekan Ctrl+Shift+Opt+K di Mac).'
+                  : (_isMacHost
+                      ? '1. Di Mac buka AR Remote Desktop Host -> klik tombol "BUKA IZIN ACCESSIBILITY".\n2. Nyalakan toggle untuk AR Remote Desktop Host di System Settings -> Privacy & Security -> Accessibility.\n3. Izin langsung aktif otomatis dalam 1 detik tanpa perlu reconnect!'
+                      : 'Di Linux (Hyprland/Wayland), pastikan user termasuk grup `input` atau `/dev/uinput` dapat ditulis.'),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 16),
+            BrutalButton(
+              label: 'MENGERTI',
+              variant: BrutalVariant.mint,
+              expanded: true,
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _hint(String text, {SnackBarAction? action}) {
@@ -1942,24 +2071,80 @@ class _StageScreenState extends State<StageScreen> {
                   ),
                 );
 
+          final videoW = (_client?.renderer.videoWidth ?? 0).toDouble();
+          final videoH = (_client?.renderer.videoHeight ?? 0).toDouble();
+          final videoSize = Size(
+            videoW > 1 ? videoW : 1280.0,
+            videoH > 1 ? videoH : 720.0,
+          );
+
+          final Widget transformedScreen = Transform.translate(
+            offset: Offset(tx, ty),
+            child: Transform.scale(
+              scale: _screenScale,
+              alignment: Alignment.center,
+              child: RotatedBox(
+                quarterTurns: _screenQuarterTurns,
+                child: screenContent,
+              ),
+            ),
+          );
+
           return ClipRect(
             child: Container(
               color: BrutalColors.stage,
-              child: GestureDetector(
-                onTap: _remoteMode
-                    ? () => _hint('REMOTE CLICK: FASE 2')
-                    : null,
-                child: Transform.translate(
-                  offset: Offset(tx, ty),
-                  child: Transform.scale(
-                    scale: _screenScale,
-                    alignment: Alignment.center,
-                    child: RotatedBox(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_remoteMode)
+                    RemoteScreenTouchSurface(
+                      sink: _activeInputSink,
+                      mode: _pointerMode,
+                      sensitivity: _pointerSensitivity,
+                      dragLocked: _dragLocked,
+                      paneSize: constraints.biggest,
+                      videoSize: videoSize,
+                      cover: _screenCover,
+                      screenScale: _screenScale,
+                      screenOffsetX: _screenOffsetX,
+                      screenOffsetY: _screenOffsetY,
                       quarterTurns: _screenQuarterTurns,
-                      child: screenContent,
+                      onPulse: _triggerClickPulse,
+                      child: transformedScreen,
+                    )
+                  else
+                    transformedScreen,
+                  if (_remoteMode && _clickPulse != null)
+                    Positioned(
+                      left: (_clickPulse!.position.dx - 24)
+                          .clamp(0.0, (constraints.maxWidth - 48).clamp(0.0, 9999.0)),
+                      top: (_clickPulse!.position.dy - 24)
+                          .clamp(0.0, (constraints.maxHeight - 48).clamp(0.0, 9999.0)),
+                      child: IgnorePointer(
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _clickPulse!.color.withValues(alpha: 0.25),
+                            border: Border.all(
+                              color: _clickPulse!.color,
+                              width: 3,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _clickPulse!.color,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+                ],
               ),
             ),
           );
@@ -2479,6 +2664,7 @@ class _StageScreenState extends State<StageScreen> {
 
     return Scaffold(
       backgroundColor: BrutalColors.stage,
+      resizeToAvoidBottomInset: false,
       body: Listener(
         onPointerDown: (_) {
           _activePointers += 1;
@@ -2623,6 +2809,34 @@ class _StageScreenState extends State<StageScreen> {
                       small: true,
                     ),
                   ],
+                  if (_remoteMode) ...[
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: (!_hostAccessibilityGranted || !_hostInputEnabled)
+                          ? _showAccessibilityHelp
+                          : () => setState(() {
+                                _pointerMode =
+                                    _pointerMode == RemotePointerMode.touchpad
+                                        ? RemotePointerMode.directTouch
+                                        : RemotePointerMode.touchpad;
+                              }),
+                      child: BrutalBadge(
+                        label: !_hostInputEnabled
+                            ? '🔒 INPUT BLOCKED'
+                            : (!_hostAccessibilityGranted
+                                ? '⚠ NEED ACCESSIBILITY'
+                                : (_pointerMode == RemotePointerMode.touchpad
+                                    ? '🖱 TOUCHPAD'
+                                    : '👆 DIRECT TOUCH')),
+                        color: !_hostInputEnabled
+                            ? BrutalColors.magenta
+                            : (!_hostAccessibilityGranted
+                                ? BrutalColors.orange
+                                : BrutalColors.mint),
+                        small: true,
+                      ),
+                    ),
+                  ],
                   if (_hostZoom > 1.01) ...[
                     const SizedBox(width: 6),
                     GestureDetector(
@@ -2664,6 +2878,110 @@ class _StageScreenState extends State<StageScreen> {
   }
 
   Widget _buildControlDock() {
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    if (_remoteMode) {
+      return Positioned(
+        left: 10,
+        right: 10,
+        bottom: 10 + keyboardInset,
+        child: RepaintBoundary(
+          child: SafeArea(
+            top: false,
+            bottom: keyboardInset == 0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_keyboardOpen) ...[
+                  RemoteVirtualKeyboardBar(
+                    sink: _activeInputSink,
+                    isMacHost: _isMacHost,
+                    onClose: () {
+                      FocusScope.of(context).unfocus();
+                      setState(() => _keyboardOpen = false);
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                ] else if (_quickKeysOpen) ...[
+                  RemoteQuickKeysDrawer(
+                    sink: _activeInputSink,
+                    isMacHost: _isMacHost,
+                    hostZoom: _hostZoom,
+                    hostFollowCursor: _hostFollowCursor,
+                    onAdjustHostZoom: _adjustHostZoomBy,
+                    onToggleHostFollow: () {
+                      final next = !_hostFollowCursor;
+                      setState(() => _hostFollowCursor = next);
+                      _client?.setHostViewport(
+                          zoom: _hostZoom, followCursor: next);
+                    },
+                    onClose: () => setState(() => _quickKeysOpen = false),
+                  ),
+                  const SizedBox(height: 6),
+                ] else if (_trackpadOpen) ...[
+                  VirtualTrackpadDrawer(
+                    sink: _activeInputSink,
+                    sensitivity: _pointerSensitivity,
+                    dragLocked: _dragLocked,
+                    onToggleDragLock: _toggleDragLock,
+                    onClose: () => setState(() => _trackpadOpen = false),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                if (!_keyboardOpen)
+                  RemoteControlDock(
+                    sink: _activeInputSink,
+                    pointerMode: _pointerMode,
+                    sensitivity: _pointerSensitivity,
+                    dragLocked: _dragLocked,
+                    trackpadOpen: _trackpadOpen,
+                    keyboardOpen: _keyboardOpen,
+                    quickKeysOpen: _quickKeysOpen,
+                    hostInputEnabled: _hostInputEnabled,
+                    hostAccessibilityGranted: _hostAccessibilityGranted,
+                    isMacHost: _isMacHost,
+                    onTogglePointerMode: () {
+                      final next = _pointerMode == RemotePointerMode.touchpad
+                          ? RemotePointerMode.directTouch
+                          : RemotePointerMode.touchpad;
+                      setState(() => _pointerMode = next);
+                      _hint(next == RemotePointerMode.touchpad
+                          ? 'Mode TOUCHPAD: geser 1 jari gerak kursor, 2 jari scroll/klik kanan.'
+                          : 'Mode DIRECT TOUCH: tap langsung di lokasi layar, tahan untuk klik kanan.');
+                    },
+                    onCycleSensitivity: _cyclePointerSensitivity,
+                    onToggleDragLock: _toggleDragLock,
+                    onToggleTrackpad: () => setState(() {
+                      _trackpadOpen = !_trackpadOpen;
+                      if (_trackpadOpen) {
+                        _keyboardOpen = false;
+                        _quickKeysOpen = false;
+                      }
+                    }),
+                    onToggleKeyboard: () => setState(() {
+                      _keyboardOpen = !_keyboardOpen;
+                      if (_keyboardOpen) {
+                        _trackpadOpen = false;
+                        _quickKeysOpen = false;
+                      }
+                    }),
+                    onToggleQuickKeys: () => setState(() {
+                      _quickKeysOpen = !_quickKeysOpen;
+                      if (_quickKeysOpen) {
+                        _trackpadOpen = false;
+                        _keyboardOpen = false;
+                      }
+                    }),
+                    onShowAccessibilityHelp: _showAccessibilityHelp,
+                    onExitRemoteMode: () => _setRemoteMode(false),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Positioned(
       left: 12,
       right: 12,
@@ -2682,7 +3000,7 @@ class _StageScreenState extends State<StageScreen> {
                   value: _remoteMode,
                   onLabel: 'REMOTE MODE',
                   offLabel: 'STREAM LOCK',
-                  onChanged: (value) => setState(() => _remoteMode = value),
+                  onChanged: _setRemoteMode,
                 ),
                 const SizedBox(height: 10),
                 Wrap(
@@ -2763,22 +3081,6 @@ class _StageScreenState extends State<StageScreen> {
                     ),
                   ],
                 ),
-                if (_remoteMode) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final key in ['ESC', 'TAB', 'ALT+TAB', '⌘', 'F11'])
-                        BrutalButton(
-                          label: key,
-                          small: true,
-                          variant: BrutalVariant.blue,
-                          onPressed: () => _hint('$key: FASE 2'),
-                        ),
-                    ],
-                  ),
-                ],
               ],
             ),
           ),

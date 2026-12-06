@@ -124,6 +124,36 @@ impl SharedViewport {
         *state
     }
 
+    /// Map normalized coordinates (`0.0..=1.0`) within the **currently visible
+    /// zoomed viewport** back to full-display normalized coordinates (`0.0..=1.0`).
+    ///
+    /// This guarantees that Direct-Touch taps on a zoomed phone stream land on
+    /// the exact pixel the user tapped on the host screen.
+    pub fn map_viewport_to_display(&self, norm_x: f32, norm_y: f32) -> (f32, f32) {
+        let state = self.snapshot();
+        let nx = norm_x.clamp(0.0, 1.0);
+        let ny = norm_y.clamp(0.0, 1.0);
+        if state.zoom <= 1.001 {
+            return (nx, ny);
+        }
+        let zoom = state.zoom.clamp(1.0, 4.0);
+        let frac_w = 1.0 / zoom;
+        let frac_h = 1.0 / zoom;
+        let origin_x = (state.focus_x - frac_w * 0.5).clamp(0.0, 1.0 - frac_w);
+        let origin_y = (state.focus_y - frac_h * 0.5).clamp(0.0, 1.0 - frac_h);
+        (
+            (origin_x + nx * frac_w).clamp(0.0, 1.0),
+            (origin_y + ny * frac_h).clamp(0.0, 1.0),
+        )
+    }
+
+    /// Scale normalized relative mouse deltas by `1 / zoom` so touchpad swipes
+    /// feel 1:1 with the zoomed viewport instead of overshooting.
+    pub fn scale_relative_delta(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let zoom = self.snapshot().zoom.clamp(1.0, 4.0);
+        (dx / zoom, dy / zoom)
+    }
+
     /// Advance smooth follow-cursor tracking for one frame and compute the
     /// clamped crop rectangle in display coordinates (`display_w x display_h`).
     pub fn step_and_crop(
@@ -232,5 +262,25 @@ mod tests {
         assert_eq!(rect.y, 540);
         assert_eq!(rect.w % 2, 0);
         assert_eq!(rect.h % 2, 0);
+    }
+
+    #[test]
+    fn viewport_coordinate_mapping_accounts_for_zoom_and_focus() {
+        let vp = SharedViewport::new();
+        assert_eq!(vp.map_viewport_to_display(0.25, 0.75), (0.25, 0.75));
+        assert_eq!(vp.scale_relative_delta(0.2, -0.1), (0.2, -0.1));
+
+        // 2x zoom clamped at top-left quadrant -> visible display is [0.0..0.5, 0.0..0.5].
+        vp.set(2.0, true);
+        for _ in 0..30 {
+            let _ = vp.step_and_crop(1920, 1080, Some((0.0, 0.0)));
+        }
+        let (dx, dy) = vp.map_viewport_to_display(0.5, 1.0);
+        assert!((dx - 0.25).abs() < 0.01, "expected ~0.25 got {dx}");
+        assert!((dy - 0.50).abs() < 0.01, "expected ~0.50 got {dy}");
+
+        let (rdx, rdy) = vp.scale_relative_delta(0.2, -0.1);
+        assert!((rdx - 0.1).abs() < 0.001);
+        assert!((rdy + 0.05).abs() < 0.001);
     }
 }
