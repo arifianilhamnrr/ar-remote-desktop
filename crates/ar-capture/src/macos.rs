@@ -477,7 +477,7 @@ impl ScreenCaptureKitCapturer {
             config.setSampleRate(48_000);
             config.setChannelCount(2);
             config.setShowsCursor(true);
-            config.setQueueDepth(1);
+            config.setQueueDepth(2);
         }
 
         let stream = unsafe {

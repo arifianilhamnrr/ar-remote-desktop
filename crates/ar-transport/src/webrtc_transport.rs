@@ -23,8 +23,8 @@ use rtc::peer_connection::configuration::media_engine::{
 use rtc::peer_connection::transport::RTCIceCandidateInit;
 use rtc::rtp::codec::h264::H264Payloader;
 use rtc::rtp::extension::playout_delay_extension::PlayoutDelayExtension;
-use rtc::rtp::extension::HeaderExtension;
 use rtc::rtp::packetizer::Payloader;
+use rtc::shared::marshal::{Marshal, MarshalSize};
 use rtc::rtp_transceiver::rtp_sender::{
     RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
     RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
@@ -121,6 +121,7 @@ pub struct WebRtcPeer {
     video_ssrc: u32,
     audio_ssrc: u32,
     video_payload_type: AtomicU8,
+    video_playout_delay_ext_id: AtomicU8,
     audio_payload_type: AtomicU8,
     gather_complete: Arc<Notify>,
     gather_done: Arc<AtomicBool>,
@@ -245,6 +246,7 @@ impl WebRtcPeer {
             video_ssrc: 0xA4_5C_EE01,
             audio_ssrc: 0xA4_5C_AA02,
             video_payload_type: AtomicU8::new(DEFAULT_H264_PT),
+            video_playout_delay_ext_id: AtomicU8::new(0),
             audio_payload_type: AtomicU8::new(DEFAULT_OPUS_PT),
             gather_complete,
             gather_done,
@@ -357,8 +359,8 @@ impl WebRtcPeer {
         Ok(())
     }
 
-    /// Resolve the actual negotiated payload types from the RTP senders after
-    /// remote description has been set.
+    /// Resolve the actual post-answer negotiated payload types and header
+    /// extension IDs from the RTP senders after remote description is applied.
     async fn refresh_negotiated_payload_types(&self) {
         if let Some(sender) = &self.video_sender {
             if let Ok(params) = sender.get_parameters().await {
@@ -371,6 +373,19 @@ impl WebRtcPeer {
                         codec.payload_type
                     );
                 }
+                let playout_id = params
+                    .rtp_parameters
+                    .header_extensions
+                    .iter()
+                    .find(|ext| ext.uri == PLAYOUT_DELAY_URI)
+                    .and_then(|ext| u8::try_from(ext.id).ok())
+                    .filter(|&id| (1..=14).contains(&id))
+                    .unwrap_or(0);
+                self.video_playout_delay_ext_id
+                    .store(playout_id, Ordering::Release);
+                tracing::info!(
+                    "[webrtc] negotiated video playout-delay ext id={playout_id}"
+                );
             }
         }
         if let Some(sender) = &self.audio_sender {
@@ -413,10 +428,21 @@ impl WebRtcPeer {
         let rtp_ts = self
             .video_ts_base
             .wrapping_add((self.video_start.elapsed().as_secs_f64() * 90_000.0) as u32);
-        let exts = [HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0))];
+        let playout_ext_id = self.video_playout_delay_ext_id.load(Ordering::Acquire);
+        let playout_bytes = if playout_ext_id != 0 {
+            let ext = PlayoutDelayExtension::new(0, 0);
+            let mut buf = BytesMut::zeroed(ext.marshal_size());
+            if ext.marshal_to(&mut buf).is_ok() {
+                Some(buf.freeze())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let count = payloads.len();
         for (i, payload) in payloads.into_iter().enumerate() {
-            let pkt = rtc::rtp::Packet {
+            let mut pkt = rtc::rtp::Packet {
                 header: rtc::rtp::header::Header {
                     version: 2,
                     padding: false,
@@ -430,8 +456,11 @@ impl WebRtcPeer {
                 },
                 payload,
             };
+            if let Some(ext_payload) = &playout_bytes {
+                let _ = pkt.header.set_extension(playout_ext_id, ext_payload.clone());
+            }
             track
-                .write_rtp_with_extensions(pkt, &exts)
+                .write_rtp(pkt)
                 .await
                 .map_err(|e| TransportError::Signaling(format!("write video rtp (PT={pt}): {e}")))?;
         }

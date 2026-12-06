@@ -61,3 +61,42 @@ async fn datachannel_and_av_tracks_round_trip_over_webrtc() {
     host.close().await;
     client.close().await;
 }
+
+#[tokio::test]
+async fn video_streams_cleanly_even_when_answer_omits_playout_delay_extension() {
+    let mut host = WebRtcPeer::new().await.expect("host peer");
+    host.create_channels().await.expect("host channels");
+    host.add_video_track().await.expect("video track");
+    host.add_audio_track().await.expect("audio track");
+
+    let offer = host.create_offer().await.expect("offer");
+    let client = WebRtcPeer::new().await.expect("client peer");
+    let raw_answer = client.accept_offer(offer).await.expect("answer");
+
+    // Simulate a remote peer (e.g. iOS libwebrtc) whose SDP Answer strips
+    // the playout-delay extmap line. Host must clear the extension ID after
+    // answer negotiation so rtc's sender never rejects video RTP packets.
+    let stripped_answer: String = raw_answer
+        .lines()
+        .filter(|line| !line.contains("playout-delay"))
+        .map(|line| format!("{line}\r\n"))
+        .collect();
+    host.accept_answer(stripped_answer)
+        .await
+        .expect("accept stripped answer");
+
+    assert!(
+        host.wait_connected(Duration::from_secs(6)).await,
+        "host peer must connect"
+    );
+
+    let fake_idr = vec![
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38,
+        0x80, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+    ];
+    host.write_video(fake_idr, Duration::from_millis(16))
+        .await
+        .expect("write_video succeeds without playout-delay");
+    host.close().await;
+    client.close().await;
+}
