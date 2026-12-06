@@ -69,6 +69,11 @@ class _StageScreenState extends State<StageScreen> {
   double _micGain = 0.85;
   bool _micGainSettable = false;
 
+  /// Host-side pre-encode Zoom & smooth Follow-Cursor state (synced live with
+  /// laptop `Ctrl +` / `Ctrl -` / `Ctrl 0` hotkeys & Host GUI).
+  double _hostZoom = 1.0;
+  bool _hostFollowCursor = true;
+
   /// Canvas layout, Screen Mirror & Split Webcam viewport transforms (saved inside Presets).
   StageLayoutMode _layoutMode = StageLayoutMode.floating;
   double _splitRatio = 0.50;
@@ -318,6 +323,14 @@ class _StageScreenState extends State<StageScreen> {
       onStatusChanged: (status) {
         if (mounted) {
           setState(() => _statusText = status);
+        }
+      },
+      onViewportChanged: (zoom, followCursor) {
+        if (mounted) {
+          setState(() {
+            _hostZoom = zoom;
+            _hostFollowCursor = followCursor;
+          });
         }
       },
     );
@@ -764,6 +777,81 @@ class _StageScreenState extends State<StageScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
+                BrutalCard(
+                  color: BrutalColors.paperAlt,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('HOST ZOOM (FOLLOW CURSOR)',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          BrutalBadge(
+                            label: '${_formatZoom(_hostZoom)}×',
+                            color: _hostZoom > 1.01
+                                ? BrutalColors.yellow
+                                : BrutalColors.paper,
+                            small: true,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final z in const [1.0, 1.5, 2.0, 3.0, 4.0])
+                            BrutalButton(
+                              label: '${_formatZoom(z)}×',
+                              small: true,
+                              variant: (_hostZoom - z).abs() < 0.05
+                                  ? BrutalVariant.primary
+                                  : BrutalVariant.ghost,
+                              onPressed: () {
+                                final follow = z > 1.01 ? true : _hostFollowCursor;
+                                setState(() {
+                                  _hostZoom = z;
+                                  _hostFollowCursor = follow;
+                                });
+                                setSheetState(() {});
+                                _client?.setHostViewport(
+                                  zoom: z,
+                                  followCursor: follow,
+                                );
+                              },
+                            ),
+                          BrutalButton(
+                            label: _hostFollowCursor ? 'FOLLOW: ON' : 'FOLLOW: OFF',
+                            small: true,
+                            variant: _hostFollowCursor
+                                ? BrutalVariant.mint
+                                : BrutalVariant.danger,
+                            onPressed: () {
+                              final nextFollow = !_hostFollowCursor;
+                              setState(() => _hostFollowCursor = nextFollow);
+                              setSheetState(() {});
+                              _client?.setHostViewport(
+                                zoom: _hostZoom,
+                                followCursor: nextFollow,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Crop tajam langsung di laptop sebelum encode (bukan zoom pecah). Shortcut laptop: Ctrl + / Ctrl - / Ctrl 0 • Ctrl+Opt/Alt+F.',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
                 _buildLayoutControls(update),
                 const SizedBox(height: 16),
                 _buildRotationControls(
@@ -960,6 +1048,81 @@ class _StageScreenState extends State<StageScreen> {
                       },
                     ),
                   ],
+                ),
+                const SizedBox(height: 14),
+                BrutalCard(
+                  color: BrutalColors.paperAlt,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('HOST ZOOM (FOLLOW CURSOR)',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          BrutalBadge(
+                            label: '${_formatZoom(_hostZoom)}×',
+                            color: _hostZoom > 1.01
+                                ? BrutalColors.yellow
+                                : BrutalColors.paper,
+                            small: true,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final z in const [1.0, 1.5, 2.0, 3.0, 4.0])
+                            BrutalButton(
+                              label: '${_formatZoom(z)}×',
+                              small: true,
+                              variant: (_hostZoom - z).abs() < 0.05
+                                  ? BrutalVariant.primary
+                                  : BrutalVariant.ghost,
+                              onPressed: () {
+                                final follow = z > 1.01 ? true : _hostFollowCursor;
+                                setState(() {
+                                  _hostZoom = z;
+                                  _hostFollowCursor = follow;
+                                });
+                                setSheetState(() {});
+                                _client?.setHostViewport(
+                                  zoom: z,
+                                  followCursor: follow,
+                                );
+                              },
+                            ),
+                          BrutalButton(
+                            label: _hostFollowCursor ? 'FOLLOW: ON' : 'FOLLOW: OFF',
+                            small: true,
+                            variant: _hostFollowCursor
+                                ? BrutalVariant.mint
+                                : BrutalVariant.danger,
+                            onPressed: () {
+                              final nextFollow = !_hostFollowCursor;
+                              setState(() => _hostFollowCursor = nextFollow);
+                              setSheetState(() {});
+                              _client?.setHostViewport(
+                                zoom: _hostZoom,
+                                followCursor: nextFollow,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Crop tajam langsung di laptop sebelum encode (bukan zoom pecah). Shortcut laptop: Ctrl + / Ctrl - / Ctrl 0 • Ctrl+Opt/Alt+F.',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 14),
                 _buildLayoutControls(update),
@@ -2280,6 +2443,11 @@ class _StageScreenState extends State<StageScreen> {
     );
   }
 
+  String _formatZoom(double z) {
+    final s = z.toStringAsFixed(2);
+    return s.replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
   Widget _buildTelemetryStrip(TelemetryDto t) {
     final isLive = _liveTelemetry != null;
     final fpsLabel = isLive
@@ -2318,6 +2486,18 @@ class _StageScreenState extends State<StageScreen> {
                     color: isLive ? BrutalColors.mint : BrutalColors.yellow,
                     small: true,
                   ),
+                  if (_hostZoom > 1.01) ...[
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: _openScreenStudio,
+                      child: BrutalBadge(
+                        label:
+                            'ZOOM ${_formatZoom(_hostZoom)}×${_hostFollowCursor ? ' • FOLLOW' : ''}',
+                        color: BrutalColors.yellow,
+                        small: true,
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   BrutalBadge(
                       label: '$rtt MS', color: BrutalColors.blue, small: true),

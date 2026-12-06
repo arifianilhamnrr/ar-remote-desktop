@@ -5,6 +5,7 @@
 //! handed off through bounded drop-oldest queues.
 
 use crate::queue::BoundedQueue;
+use crate::viewport::{CropRect, SharedViewport};
 use crate::{
     AudioCapturer, AudioChunk, CaptureError, CaptureTarget, PixelFormat, VideoCapturer, VideoFrame,
 };
@@ -13,6 +14,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{define_class, AnyThread, DefinedClass};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_media::{CMFormatDescription, CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane,
@@ -362,8 +364,14 @@ pub struct ScreenCaptureKitCapturer {
     height: u32,
     fps: u32,
     stream: Option<Retained<SCStream>>,
+    stream_config: Option<Retained<SCStreamConfiguration>>,
     output: Option<Retained<FrameOutput>>,
     queue: Option<DispatchRetained<DispatchQueue>>,
+    display_origin: (f64, f64),
+    display_size: (u32, u32),
+    last_crop: Option<CropRect>,
+    last_crop_was_zoomed: bool,
+    last_rect_update: Instant,
 }
 
 impl ScreenCaptureKitCapturer {
@@ -376,9 +384,71 @@ impl ScreenCaptureKitCapturer {
             height,
             fps: fps.max(1),
             stream: None,
+            stream_config: None,
             output: None,
             queue: None,
+            display_origin: (0.0, 0.0),
+            display_size: (width, height),
+            last_crop: None,
+            last_crop_was_zoomed: false,
+            last_rect_update: Instant::now() - Duration::from_secs(1),
         }
+    }
+
+    /// Update hardware `SCStreamConfiguration.sourceRect` smoothly around the
+    /// live macOS cursor whenever host zoom > 1.0x.
+    pub fn sync_viewport(&mut self, viewport: &SharedViewport) {
+        let (Some(stream), Some(config)) = (&self.stream, &self.stream_config) else {
+            return;
+        };
+        let (dw, dh) = self.display_size;
+        if dw < 2 || dh < 2 {
+            return;
+        }
+        let cursor_norm = macos_cursor_normalized(self.display_origin, dw, dh);
+        let (zoom, rect) = viewport.step_and_crop(dw, dh, cursor_norm);
+        let is_zoomed = zoom > 1.001;
+
+        if !is_zoomed {
+            if self.last_crop_was_zoomed {
+                unsafe {
+                    config.setSourceRect(CGRect::ZERO);
+                    stream.updateConfiguration_completionHandler(config, None);
+                }
+                self.last_crop = None;
+                self.last_crop_was_zoomed = false;
+                self.last_rect_update = Instant::now();
+            }
+            return;
+        }
+
+        if self.last_rect_update.elapsed() < Duration::from_millis(28) {
+            return;
+        }
+        let moved_enough = match self.last_crop {
+            Some(prev) => {
+                prev.x.abs_diff(rect.x) >= 2
+                    || prev.y.abs_diff(rect.y) >= 2
+                    || prev.w.abs_diff(rect.w) >= 2
+                    || prev.h.abs_diff(rect.h) >= 2
+            }
+            None => true,
+        };
+        if !moved_enough && self.last_crop_was_zoomed {
+            return;
+        }
+
+        let cg_rect = CGRect::new(
+            CGPoint::new(rect.x as f64, rect.y as f64),
+            CGSize::new(rect.w as f64, rect.h as f64),
+        );
+        unsafe {
+            config.setSourceRect(cg_rect);
+            stream.updateConfiguration_completionHandler(config, None);
+        }
+        self.last_crop = Some(rect);
+        self.last_crop_was_zoomed = true;
+        self.last_rect_update = Instant::now();
     }
 
     /// Cloneable handle for pulling captured system audio on an independent
@@ -457,8 +527,17 @@ impl ScreenCaptureKitCapturer {
         self.output = Some(output);
         self.queue = Some(queue);
         self.stream = Some(stream);
+        self.stream_config = Some(config);
         Ok(())
     }
+}
+
+fn macos_cursor_normalized(display_origin: (f64, f64), display_w: u32, display_h: u32) -> Option<(f32, f32)> {
+    let event = objc2_core_graphics::CGEvent::new(None)?;
+    let loc = objc2_core_graphics::CGEvent::location(Some(&event));
+    let rel_x = (loc.x - display_origin.0) / f64::from(display_w.max(1));
+    let rel_y = (loc.y - display_origin.1) / f64::from(display_h.max(1));
+    Some((rel_x.clamp(0.0, 1.0) as f32, rel_y.clamp(0.0, 1.0) as f32))
 }
 
 /// Thread-safe receiver for system audio chunks produced by the same `SCStream`.
@@ -514,6 +593,11 @@ impl VideoCapturer for ScreenCaptureKitCapturer {
             CaptureTarget::Window(_) => 0,
         };
         let display: Retained<SCDisplay> = displays.objectAtIndex(display_index);
+        let frame = unsafe { display.frame() };
+        if frame.size.width >= 2.0 && frame.size.height >= 2.0 {
+            self.display_origin = (frame.origin.x, frame.origin.y);
+            self.display_size = (frame.size.width.round() as u32, frame.size.height.round() as u32);
+        }
         let excluded: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = NSArray::new();
         let filter = unsafe {
             SCContentFilter::initWithDisplay_excludingWindows(
@@ -544,6 +628,9 @@ impl VideoCapturer for ScreenCaptureKitCapturer {
         }
         self.output = None;
         self.queue = None;
+        self.stream_config = None;
+        self.last_crop = None;
+        self.last_crop_was_zoomed = false;
         if let Ok(mut map) = sinks().lock() {
             map.remove(&self.sink_id);
         }

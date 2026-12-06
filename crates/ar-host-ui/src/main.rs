@@ -9,7 +9,7 @@
 use ar_host::config::HostConfig;
 use ar_host::{
     default_pairing_bundle, request_screen_capture_permission, screen_capture_permission,
-    HostStatus, PairingBundle,
+    HostStatus, PairingBundle, SharedViewport,
 };
 use eframe::egui;
 use qrcode::{Color, QrCode};
@@ -53,6 +53,7 @@ struct HostApp {
     refresh_seq: u64,
     status_rx: Option<watch::Receiver<HostStatus>>,
     last_status: HostStatus,
+    viewport: SharedViewport,
     fps_60: bool,
     bitrate_kbps: u32,
 }
@@ -68,6 +69,7 @@ impl Default for HostApp {
             refresh_seq: 0,
             status_rx: None,
             last_status: HostStatus::default(),
+            viewport: SharedViewport::new(),
             fps_60: false,
             bitrate_kbps: 2_500,
         }
@@ -86,9 +88,12 @@ impl HostApp {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (refresh_tx, refresh_rx) = watch::channel(0u64);
+        let vp_snap = self.viewport.snapshot();
         let (status_tx, status_rx) = watch::channel(HostStatus {
             running: true,
             screen_permission: screen_capture_permission(),
+            zoom: vp_snap.zoom,
+            follow_cursor: vp_snap.follow_cursor,
             active_pairing: Some(bundle.clone()),
             last_event: "Starting mDNS + signaling + WebRTC...".to_owned(),
             ..HostStatus::default()
@@ -98,15 +103,17 @@ impl HostApp {
         self.refresh_seq = 0;
         self.status_rx = Some(status_rx);
 
+        let viewport = self.viewport.clone();
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
             {
                 Ok(runtime) => {
-                    if let Err(error) = runtime.block_on(ar_host::run_with_controls(
+                    if let Err(error) = runtime.block_on(ar_host::run_with_viewport(
                         config,
                         bundle,
+                        viewport,
                         shutdown_rx,
                         refresh_rx,
                         status_tx.clone(),
@@ -233,6 +240,21 @@ fn brutal_button(ui: &mut egui::Ui, label: &str, fill: egui::Color32) -> egui::R
     ui.add(btn)
 }
 
+fn brutal_mini_button(ui: &mut egui::Ui, label: &str, fill: egui::Color32) -> egui::Response {
+    let btn = egui::Button::new(
+        egui::RichText::new(label)
+            .strong()
+            .monospace()
+            .size(12.5)
+            .color(INK_BLACK),
+    )
+    .fill(fill)
+    .stroke(egui::Stroke::new(2.5_f32, INK_BLACK))
+    .corner_radius(egui::CornerRadius::same(3))
+    .min_size(egui::vec2(64.0, 32.0));
+    ui.add(btn)
+}
+
 impl eframe::App for HostApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(rx) = &self.status_rx {
@@ -252,7 +274,28 @@ impl eframe::App for HostApp {
                 }
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
+        ctx.request_repaint_after(Duration::from_millis(150));
+
+        // In-window keyboard shortcuts (always active on Linux, and when host is idle on macOS/Windows;
+        // while running on macOS/Windows the global hotkey listener handles these across all apps).
+        let use_egui_shortcuts =
+            !self.running || !cfg!(any(target_os = "macos", target_os = "windows"));
+        if use_egui_shortcuts {
+            ctx.input(|i| {
+                let ctrl = i.modifiers.ctrl && !i.modifiers.mac_cmd;
+                if ctrl && i.modifiers.alt && i.key_pressed(egui::Key::F) {
+                    self.viewport.toggle_follow();
+                } else if ctrl && !i.modifiers.alt {
+                    if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                        self.viewport.zoom_in();
+                    } else if i.key_pressed(egui::Key::Minus) {
+                        self.viewport.zoom_out();
+                    } else if i.key_pressed(egui::Key::Num0) {
+                        self.viewport.reset();
+                    }
+                }
+            });
+        }
 
         let mut visuals = egui::Visuals::light();
         visuals.panel_fill = BG_PAPER;
@@ -418,6 +461,81 @@ impl eframe::App for HostApp {
                                 .monospace()
                                 .size(11.5)
                                 .color(INK_BLACK),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Host Viewport Zoom & Follow-Cursor Card
+                    let vp = self.viewport.snapshot();
+                    brutal_card(ui, BG_ALT, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("ZOOM & FOLLOW CURSOR")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(INK_BLACK),
+                            );
+                            brutal_badge(
+                                ui,
+                                &format!("ZOOM: {:.2}×", vp.zoom),
+                                if vp.zoom > 1.001 {
+                                    ACCENT_YELLOW
+                                } else {
+                                    egui::Color32::WHITE
+                                },
+                            );
+                            brutal_badge(
+                                ui,
+                                if vp.follow_cursor {
+                                    "FOLLOW: ON"
+                                } else {
+                                    "FOLLOW: OFF"
+                                },
+                                if vp.follow_cursor {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_ORANGE
+                                },
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if brutal_mini_button(ui, "− OUT", egui::Color32::WHITE).clicked() {
+                                self.viewport.zoom_out();
+                            }
+                            if brutal_mini_button(ui, "1.0×", ACCENT_BLUE).clicked() {
+                                self.viewport.reset();
+                            }
+                            if brutal_mini_button(ui, "+ IN", ACCENT_YELLOW).clicked() {
+                                self.viewport.zoom_in();
+                            }
+                            if brutal_mini_button(
+                                ui,
+                                if vp.follow_cursor {
+                                    "FOLLOW: ON"
+                                } else {
+                                    "FOLLOW: OFF"
+                                },
+                                if vp.follow_cursor {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_ORANGE
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.viewport.toggle_follow();
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Shortcut laptop: Ctrl + (Zoom In) • Ctrl - (Zoom Out) • Ctrl 0 (Reset) • Ctrl+Opt/Alt+F (Follow)",
+                            )
+                            .monospace()
+                            .size(10.0)
+                            .color(INK_BLACK),
                         );
                     });
 

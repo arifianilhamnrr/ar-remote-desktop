@@ -86,9 +86,9 @@ if [ -n "$APPIMAGE_TOOL" ]; then
   install -m 755 "$ROOT/target/release/ar-host" "$APPDIR/usr/bin/ar-host"
   install -m 755 "$ROOT/target/release/ar-host-ui" "$APPDIR/usr/bin/ar-host-ui"
   install -m 644 "$ROOT/packaging/linux/ar-remote-host.desktop" "$APPDIR/ar-remote-host.desktop"
-  install -m 644 "$ROOT/packaging/linux/ar-remote.svg" "$APPDIR/ar-remote.svg"
+  install -m 644 "$ROOT/packaging/linux/ar-remote.png" "$APPDIR/ar-remote.png"
   install -m 644 "$ROOT/packaging/linux/ar-remote.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/ar-remote.svg"
-  ln -sf ar-remote.svg "$APPDIR/.DirIcon"
+  ln -sf ar-remote.png "$APPDIR/.DirIcon"
   cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -146,9 +146,9 @@ EOF
     mkdir -p "$CLI_DIR/usr/bin" "$CLI_DIR/usr/share/icons/hicolor/scalable/apps"
     cp -a "$CLIENT_BUNDLE/." "$CLI_DIR/usr/bin/"
     install -m 644 "$ROOT/packaging/linux/ar-remote-client.desktop" "$CLI_DIR/ar-remote-client.desktop"
-    install -m 644 "$ROOT/packaging/linux/ar-remote.svg" "$CLI_DIR/ar-remote.svg"
+    install -m 644 "$ROOT/packaging/linux/ar-remote.png" "$CLI_DIR/ar-remote.png"
     install -m 644 "$ROOT/packaging/linux/ar-remote.svg" "$CLI_DIR/usr/share/icons/hicolor/scalable/apps/ar-remote.svg"
-    ln -sf ar-remote.svg "$CLI_DIR/.DirIcon"
+    ln -sf ar-remote.png "$CLI_DIR/.DirIcon"
     cat > "$CLI_DIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"

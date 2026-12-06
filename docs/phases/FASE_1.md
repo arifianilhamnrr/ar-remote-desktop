@@ -23,7 +23,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ---
 
 ## 3. Fitur & Deliverable yang Selesai
-- [x] `F-01` — **macOS Screen & Audio Capture (`ScreenCaptureKit`)**: Fix FourCC NV12 (`from_be_bytes`), batas `minimumFrameInterval`, strip GPU row-stride padding (NV12 & non-planar BGRA), kursor aktif, dan konversi audio `CMBlockBuffer` non-interleaved stereo → interleaved Float32 48kHz PCM.
+- [x] `F-01` & `F-03B` — **macOS Screen & Audio Capture (`ScreenCaptureKit`) + Host Zoom & Smooth Follow-Cursor**: Fix FourCC NV12 (`from_be_bytes`), batas `minimumFrameInterval`, strip GPU row-stride padding (NV12 & non-planar BGRA), kursor aktif, konversi audio `CMBlockBuffer` non-interleaved stereo → interleaved Float32 48kHz PCM, plus **Host-side pre-encode Zoom (`1.0×`–`4.0×` via `SCStreamConfiguration.sourceRect`) & smooth Follow-Cursor** yang dikontrol dari shortcut global laptop (`Ctrl +` / `Ctrl -` / `Ctrl 0` / `Ctrl+Opt/Alt+F`), Host GUI, maupun HP (`SCREEN -> HOST ZOOM`).
 - [x] `F-02` — **Encoder H.264 & Opus Audio**: OpenH264 (BSD) dengan periodic IDR (tiap 2 detik) + `force_keyframe` instan saat client connect + validasi buffer; pure-Rust RFC 6716 **Opus stereo encoder (`opus1`, BSD-3-Clause, 20ms @ 48kHz)**; build `--release` menurunkan encode IDR 720p dari ~63 ms ke **34 ms**.
 - [x] `F-09` & `F-10` — **mDNS Auto-Discovery & 1-Step QR + 6-Digit PIN Pairing (Auto-Refresh)**: Ranking IPv4 LAN privat di mDNS & Host, endpoint `POST /pair/qr` dan `POST /pair`, plus **rotasi QR & PIN otomatis** saat expired/terpakai (`ar_host::run_with_controls`) + countdown real-time & tombol manual `↻ NEW QR / PIN` di `ar-host-ui`.
 - [x] `F-15`, `F-16`, `F-17`, `F-18`, `F-20`, `F-22`, `F-22B` — **Facecam Studio, Remove Background (AI), Split-Screen, Rotasi, Live Chat & Presets**: Kamera default **OFF**, `FacecamController` (`<=720p @ 30fps`, `audio: false`), **Remove Background on-device (`SegmentedCameraController` Apple Vision Neural Engine + Metal `FlutterTexture`: `CUTOUT` transparan / `GREEN` / `DARK` / `PAPER` / `YELLOW` / `MINT`)**, 3 mode layout kanvas (`FLOATING`, `GAME ATAS`, `CAM ATAS`) + rasio split + rotasi `0°/90°/180°/270°` + kunci orientasi HP, **Live Chat Overlay (`CHAT`: YouTube Live & Twitch native + transparent iOS `WKWebView` untuk TikFinity TikTok Chat Widget / StreamElements)**, Flash LED, dan **Studio Presets persisten**.
@@ -50,7 +50,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ## 5. Bukti Pengujian & Metrik Performa Nyata
 
 ### A. Hasil Test Otomatis & Build
-- `cargo test --workspace`: **PASS — 51 test, 0 warning**.
+- `cargo test --workspace`: **PASS — 55 test, 0 warning**.
 - `flutter analyze`: **PASS — No issues found**.
 - `flutter test`: **PASS — 11/11 test lolos** (termasuk `chat_test.dart`, `preset_test.dart`, `theme_test.dart`, `bridge_test.dart`).
 - Build release Host macOS (`./scripts/build-host-app.sh`): **BERHASIL** → `AR Remote Desktop Host.app` (**12 MB** native Rust, disalin ke `~/Applications`).

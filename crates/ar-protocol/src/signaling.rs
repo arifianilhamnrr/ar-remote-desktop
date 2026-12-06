@@ -12,6 +12,11 @@ pub enum ControlCommand {
     RequestKeyframe,
     MuteAudio(bool),
     SwitchMonitor(u8),
+    /// Adjust host-side capture viewport zoom (`1.0..=4.0`) and smooth follow-cursor tracking.
+    SetViewport {
+        zoom: f32,
+        follow_cursor: bool,
+    },
     Disconnect,
     /// Emergency stop initiated on the host; drops media and input instantly.
     KillSwitch,
@@ -45,6 +50,11 @@ pub enum SignalingMessage {
     },
     Control {
         command: ControlCommand,
+    },
+    /// Host -> client live notification whenever laptop hotkeys or GUI change zoom/follow-cursor.
+    ViewportStatus {
+        zoom: f32,
+        follow_cursor: bool,
     },
     Telemetry(Telemetry),
     Input(InputEvent),
@@ -142,6 +152,28 @@ mod tests {
                 command: ControlCommand::Disconnect
             }
         ));
+
+        let viewport_cmd =
+            r#"{"type":"control","command":{"set_viewport":{"zoom":2.0,"follow_cursor":true}}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(viewport_cmd).expect("set_viewport"),
+            SignalingMessage::Control {
+                command: ControlCommand::SetViewport {
+                    zoom,
+                    follow_cursor: true,
+                }
+            } if (zoom - 2.0).abs() < 0.001
+        ));
+
+        let vp_status_json = serde_json::to_string(&SignalingMessage::ViewportStatus {
+            zoom: 1.5,
+            follow_cursor: true,
+        })
+        .expect("viewport_status json");
+        let parsed_vp: serde_json::Value = serde_json::from_str(&vp_status_json).unwrap();
+        assert_eq!(parsed_vp["type"], "viewport_status");
+        assert_eq!(parsed_vp["zoom"], 1.5);
+        assert_eq!(parsed_vp["follow_cursor"], true);
 
         let telemetry_json = serde_json::to_string(&SignalingMessage::Telemetry(Telemetry {
             capture_fps: 30.0,

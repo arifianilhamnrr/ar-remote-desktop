@@ -74,6 +74,8 @@ void main() {
     await tester.tap(find.text('SCREEN'));
     await tester.pumpAndSettle();
     expect(find.text('SCREEN MIRROR'), findsOneWidget);
+    expect(find.text('HOST ZOOM (FOLLOW CURSOR)'), findsOneWidget);
+    expect(find.text('FOLLOW: ON'), findsOneWidget);
     expect(find.text('GAME ATAS'), findsOneWidget);
     expect(find.text('CAM ATAS'), findsOneWidget);
     expect(find.text('ROTASI SCREEN'), findsOneWidget);

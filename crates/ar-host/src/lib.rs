@@ -1,6 +1,9 @@
 //! Host-side logic shared by the CLI daemon and the native Neobrutalism GUI.
 
 pub mod config;
+pub mod hotkeys;
+
+pub use ar_capture::{SharedViewport, ViewportState, ZOOM_STEPS};
 
 use ar_protocol::error::ProtocolError;
 use ar_protocol::pairing::{
@@ -41,6 +44,8 @@ pub struct HostStatus {
     pub encode_time_ms: f32,
     pub audio_packets_per_sec: f32,
     pub audio_muted: bool,
+    pub zoom: f32,
+    pub follow_cursor: bool,
     pub active_pairing: Option<PairingBundle>,
     pub last_event: String,
 }
@@ -59,6 +64,8 @@ impl Default for HostStatus {
             encode_time_ms: 0.0,
             audio_packets_per_sec: 0.0,
             audio_muted: false,
+            zoom: 1.0,
+            follow_cursor: true,
             active_pairing: None,
             last_event: "Idle — press START HOST".to_owned(),
         }
@@ -276,6 +283,28 @@ pub async fn run_with_controls(
     config: HostConfig,
     bundle: PairingBundle,
     shutdown_rx: watch::Receiver<bool>,
+    refresh_rx: watch::Receiver<u64>,
+    status_tx: watch::Sender<HostStatus>,
+) -> Result<(), HostError> {
+    run_with_viewport(
+        config,
+        bundle,
+        SharedViewport::new(),
+        shutdown_rx,
+        refresh_rx,
+        status_tx,
+    )
+    .await
+}
+
+/// Run the host daemon with a caller-shared `SharedViewport` so global laptop
+/// hotkeys (`Ctrl +` / `Ctrl -` / `Ctrl 0`), Host GUI buttons, and phone client
+/// commands all control host-side Zoom & smooth Follow-Cursor together.
+pub async fn run_with_viewport(
+    config: HostConfig,
+    bundle: PairingBundle,
+    viewport: SharedViewport,
+    shutdown_rx: watch::Receiver<bool>,
     mut refresh_rx: watch::Receiver<u64>,
     status_tx: watch::Sender<HostStatus>,
 ) -> Result<(), HostError> {
@@ -311,6 +340,7 @@ pub async fn run_with_controls(
     let addr = format!("{}:{}", config.bind_addr, config.port);
     println!("[ar-host] signaling: http://{addr}/health | /pair | /pair/qr | ws://{addr}/signal");
 
+    let initial_vp = viewport.snapshot();
     let _ = status_tx.send(HostStatus {
         running: true,
         client_connected: false,
@@ -318,10 +348,15 @@ pub async fn run_with_controls(
         lan_ip: primary_ip.clone(),
         port: config.port,
         encoder_mode: EncoderMode::SoftwareFast,
+        zoom: initial_vp.zoom,
+        follow_cursor: initial_vp.follow_cursor,
         active_pairing: Some(bundle.clone()),
         last_event: format!("Listening on {primary_ip}:{} — waiting for client", config.port),
         ..HostStatus::default()
     });
+
+    // Global laptop keyboard shortcuts (`Ctrl +` / `Ctrl -` / `Ctrl 0` / `Ctrl+Alt/Opt+F`).
+    let hotkey_task = hotkeys::spawn_hotkey_listener(viewport.clone(), shutdown_rx.clone());
 
     // Auto-refresh QR & 6-digit PIN whenever expired, already consumed, or
     // manually requested by the GUI — without revoking active streaming tokens.
@@ -397,6 +432,7 @@ pub async fn run_with_controls(
     let rtc_muted = audio_muted.clone();
     let rtc_quality = config.quality.clone();
     let rtc_status = status_tx.clone();
+    let rtc_viewport = viewport.clone();
     let rtc_task = tokio::spawn(async move {
         while let Some(message) = host_rx.recv().await {
             match message {
@@ -456,12 +492,23 @@ pub async fn run_with_controls(
                                 let kf = rtc_keyframe.clone();
                                 let peer_wait = peer.clone();
                                 let st = rtc_status.clone();
+                                let vp_sync = rtc_viewport.clone();
+                                let sig_sync = rtc_state.clone();
                                 tokio::spawn(async move {
                                     if peer_wait.wait_connected(Duration::from_secs(10)).await {
                                         println!("[webrtc] peer CONNECTED — requesting immediate IDR keyframes");
                                         kf.store(true, Ordering::Release);
+                                        let snap = vp_sync.snapshot();
+                                        sig_sync
+                                            .broadcast(SignalingMessage::ViewportStatus {
+                                                zoom: snap.zoom,
+                                                follow_cursor: snap.follow_cursor,
+                                            })
+                                            .await;
                                         st.send_modify(|s| {
                                             s.client_connected = true;
+                                            s.zoom = snap.zoom;
+                                            s.follow_cursor = snap.follow_cursor;
                                             s.last_event = "Client connected — streaming H.264 + Opus".to_owned();
                                         });
                                         // Pulse a second IDR shortly after DTLS settles so iOS VideoToolbox locks immediately.
@@ -495,6 +542,17 @@ pub async fn run_with_controls(
                     ControlCommand::MuteAudio(muted) => {
                         rtc_muted.store(muted, Ordering::Release);
                         rtc_status.send_modify(|s| s.audio_muted = muted);
+                    }
+                    ControlCommand::SetViewport {
+                        zoom,
+                        follow_cursor,
+                    } => {
+                        let next = rtc_viewport.set(zoom, follow_cursor);
+                        rtc_keyframe.store(true, Ordering::Release);
+                        println!(
+                            "[viewport] remote client -> zoom {:.2}x (follow_cursor={})",
+                            next.zoom, next.follow_cursor
+                        );
                     }
                     ControlCommand::Disconnect | ControlCommand::KillSwitch => {
                         let previous = rtc_peer.write().ok().and_then(|mut g| g.take());
@@ -531,6 +589,7 @@ pub async fn run_with_controls(
         let media_shutdown = shutdown_rx.clone();
         let media_status = status_tx.clone();
         let media_audio_pkts = audio_packets_sent.clone();
+        let media_viewport = viewport.clone();
 
         let (audio_handle_tx, audio_handle_rx) =
             std::sync::mpsc::sync_channel::<Box<dyn AudioReceiver>>(1);
@@ -627,10 +686,11 @@ pub async fn run_with_controls(
                 u32::from(quality.fps),
             );
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            let mut capturer = ar_capture::DesktopCapturer::new(
+            let mut capturer = ar_capture::DesktopCapturer::new_with_viewport(
                 quality.width,
                 quality.height,
                 u32::from(quality.fps),
+                media_viewport.clone(),
             );
             let _ = audio_handle_tx.send(Box::new(capturer.audio_receiver()));
             if let Err(error) = VideoCapturer::start(&mut capturer, CaptureTarget::FullDisplay(0)) {
@@ -734,8 +794,31 @@ pub async fn run_with_controls(
             let mut was_connected = false;
             let mut last_write_err_log = Instant::now() - Duration::from_secs(10);
 
+            let mut last_vp = media_viewport.snapshot();
             while !*media_shutdown.borrow() {
-                let Some(frame) = capturer.next_frame(Duration::from_millis(100)) else {
+                capturer.sync_viewport(&media_viewport);
+                let cur_vp = media_viewport.snapshot();
+                if (cur_vp.zoom - last_vp.zoom).abs() > 0.005
+                    || cur_vp.follow_cursor != last_vp.follow_cursor
+                {
+                    last_vp = cur_vp;
+                    media_kf.store(true, Ordering::Release);
+                    media_status.send_modify(|s| {
+                        s.zoom = cur_vp.zoom;
+                        s.follow_cursor = cur_vp.follow_cursor;
+                        s.last_event = format!(
+                            "Zoom {:.2}× • Follow Cursor: {}",
+                            cur_vp.zoom,
+                            if cur_vp.follow_cursor { "ON" } else { "OFF" }
+                        );
+                    });
+                    rt.block_on(media_state.broadcast(SignalingMessage::ViewportStatus {
+                        zoom: cur_vp.zoom,
+                        follow_cursor: cur_vp.follow_cursor,
+                    }));
+                }
+
+                let Some(frame) = capturer.next_frame(Duration::from_millis(33)) else {
                     continue;
                 };
 
@@ -857,6 +940,7 @@ pub async fn run_with_controls(
     }
     rtc_task.abort();
     pairing_rotator.abort();
+    hotkey_task.abort();
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         media_task.abort();

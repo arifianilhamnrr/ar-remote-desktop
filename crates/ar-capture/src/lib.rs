@@ -4,6 +4,9 @@
 
 pub mod convert;
 pub mod queue;
+pub mod viewport;
+
+pub use viewport::{CropRect, SharedViewport, ViewportState, ZOOM_STEPS};
 
 #[cfg(target_os = "macos")]
 pub mod macos;

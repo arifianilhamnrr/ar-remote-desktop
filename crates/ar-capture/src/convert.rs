@@ -1,12 +1,16 @@
 //! Cross-platform pixel & audio conversion helpers shared by Linux and Windows
 //! capture backends (always compiled and unit-tested on every OS).
 
-/// Nearest-neighbor scale + RGBA8 -> BGRA8 channel swap into an exact
+/// Nearest-neighbor crop + scale + RGBA8 -> BGRA8 channel swap into an exact
 /// `dst_w x dst_h` tightly-packed buffer for `SoftwareH264Encoder`.
-pub fn scale_rgba_to_bgra(
+pub fn crop_and_scale_rgba_to_bgra(
     src: &[u8],
     src_w: u32,
     src_h: u32,
+    crop_x: u32,
+    crop_y: u32,
+    crop_w: u32,
+    crop_h: u32,
     dst_w: u32,
     dst_h: u32,
 ) -> Option<Vec<u8>> {
@@ -21,9 +25,14 @@ pub fn scale_rgba_to_bgra(
         return None;
     }
 
+    let cx = (crop_x as usize).min(sw.saturating_sub(1));
+    let cy = (crop_y as usize).min(sh.saturating_sub(1));
+    let cw = (crop_w as usize).clamp(1, sw - cx);
+    let ch = (crop_h as usize).clamp(1, sh - cy);
+
     let mut out = vec![0u8; dw.checked_mul(dh)?.checked_mul(4)?];
 
-    if sw == dw && sh == dh {
+    if cx == 0 && cy == 0 && cw == sw && ch == sh && sw == dw && sh == dh {
         for (dst_px, src_px) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
             dst_px[0] = src_px[2]; // B
             dst_px[1] = src_px[1]; // G
@@ -33,9 +42,9 @@ pub fn scale_rgba_to_bgra(
         return Some(out);
     }
 
-    let x_map: Vec<usize> = (0..dw).map(|x| (x * sw) / dw).collect();
+    let x_map: Vec<usize> = (0..dw).map(|x| cx + (x * cw) / dw).collect();
     for dy in 0..dh {
-        let sy = (dy * sh) / dh;
+        let sy = cy + (dy * ch) / dh;
         let src_row = sy * sw * 4;
         let dst_row = dy * dw * 4;
         for (dx, &sx) in x_map.iter().enumerate() {
@@ -48,6 +57,18 @@ pub fn scale_rgba_to_bgra(
         }
     }
     Some(out)
+}
+
+/// Nearest-neighbor scale + RGBA8 -> BGRA8 channel swap into an exact
+/// `dst_w x dst_h` tightly-packed buffer for `SoftwareH264Encoder`.
+pub fn scale_rgba_to_bgra(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    crop_and_scale_rgba_to_bgra(src, src_w, src_h, 0, 0, src_w, src_h, dst_w, dst_h)
 }
 
 /// Convert interleaved PCM f32 audio from arbitrary sample rate & channel count
@@ -119,6 +140,11 @@ mod tests {
         let down = scale_rgba_to_bgra(&rgba, 2, 2, 1, 1).unwrap();
         assert_eq!(down.len(), 4);
         assert_eq!(&down[0..4], &[0, 0, 255, 255]);
+
+        // Crop bottom-right green quadrant (1,1,1,1) -> 2x2 BGRA green
+        let cropped = crop_and_scale_rgba_to_bgra(&rgba, 2, 2, 1, 1, 1, 1, 2, 2).unwrap();
+        assert_eq!(cropped.len(), 16);
+        assert_eq!(&cropped[0..4], &[0, 255, 0, 255]);
     }
 
     #[test]

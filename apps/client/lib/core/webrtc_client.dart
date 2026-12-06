@@ -24,6 +24,7 @@ class WebrtcClient {
     this.onStream,
     this.onTelemetry,
     this.onStatusChanged,
+    this.onViewportChanged,
   });
 
   final String hostIp;
@@ -33,6 +34,7 @@ class WebrtcClient {
   final VoidCallback? onStream;
   final void Function(TelemetryDto telemetry)? onTelemetry;
   final void Function(String status)? onStatusChanged;
+  final void Function(double zoom, bool followCursor)? onViewportChanged;
 
   final RTCVideoRenderer renderer = RTCVideoRenderer();
   RTCPeerConnection? _peer;
@@ -193,6 +195,10 @@ class WebrtcClient {
             encoderBadge: mode,
           );
           onTelemetry?.call(dto);
+        case 'viewport_status':
+          final zoom = (message['zoom'] as num?)?.toDouble() ?? 1.0;
+          final follow = (message['follow_cursor'] as bool?) ?? true;
+          onViewportChanged?.call(zoom.clamp(1.0, 4.0), follow);
         case 'error':
           _emitStatus('HOST ERROR: ${message['message'] ?? 'unknown'}');
         default:
@@ -223,6 +229,20 @@ class WebrtcClient {
     _sendJson(<String, dynamic>{
       'type': 'control',
       'command': <String, dynamic>{'mute_audio': muted},
+    });
+  }
+
+  /// Control host-side pre-encode capture Zoom (`1.0..=4.0`) and smooth
+  /// Follow-Cursor tracking on the laptop directly from the phone/client.
+  void setHostViewport({required double zoom, required bool followCursor}) {
+    _sendJson(<String, dynamic>{
+      'type': 'control',
+      'command': <String, dynamic>{
+        'set_viewport': <String, dynamic>{
+          'zoom': zoom.clamp(1.0, 4.0),
+          'follow_cursor': followCursor,
+        },
+      },
     });
   }
 

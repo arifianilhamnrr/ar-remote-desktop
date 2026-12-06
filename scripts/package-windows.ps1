@@ -41,5 +41,5 @@ if (Test-Path (Join-Path $ClientDir "ar_client.exe")) {
     Compress-Archive -Path "$ClientDir\*" -DestinationPath $ClientZip
 }
 
-Write-Host "Windows packages ready in $Dist:"
+Write-Host "Windows packages ready in ${Dist}:"
 Get-ChildItem $Dist | Format-Table Name, Length

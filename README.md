@@ -7,6 +7,7 @@
 ## Highlights
 
 - **Rust-First Host (`AR // HOST`):** Zero-Electron native Rust daemon + `egui` Neobrutalism GUI (`~12 MB`), hardware-accelerated **VideoToolbox H.264 (`~4.2 ms/frame`)** on macOS, tuned **OpenH264** low-latency fallback, **pure-Rust Opus 48 kHz stereo** system audio, WebRTC DTLS-SRTP encryption, LAN mDNS auto-discovery, and **auto-refreshing QR Code + 6-digit PIN**.
+- **Host-Side Zoom & Smooth Follow-Cursor (`Ctrl +` / `Ctrl -` / `Ctrl 0`):** Pre-encode hardware crop-zoom (`1.0×` – `4.0×`) that automatically follows your laptop cursor smoothly so small desktop UI/text stays razor-sharp on compact phone screens — controllable via global laptop hotkeys (`Ctrl +`, `Ctrl -`, `Ctrl 0`, `Ctrl+Opt/Alt+F`), Host GUI, or directly from the phone (`SCREEN -> HOST ZOOM`).
 - **5-Platform Capture & Clients:**
   - **Host:** macOS (`ScreenCaptureKit`), Linux Wayland/PipeWire + X11 (`xcap` + `cpal`), Windows (`DXGI` + `WASAPI Loopback`).
   - **Client:** iOS, Android, macOS, Linux, Windows (Flutter + `flutter_rust_bridge` v2 + `flutter_webrtc`).
