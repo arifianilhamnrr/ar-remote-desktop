@@ -366,7 +366,8 @@ pub struct ScreenCaptureKitCapturer {
     stream: Option<Retained<SCStream>>,
     stream_config: Option<Retained<SCStreamConfiguration>>,
     output: Option<Retained<FrameOutput>>,
-    queue: Option<DispatchRetained<DispatchQueue>>,
+    video_queue: Option<DispatchRetained<DispatchQueue>>,
+    audio_queue: Option<DispatchRetained<DispatchQueue>>,
     display_origin: (f64, f64),
     display_size: (u32, u32),
     last_crop: Option<CropRect>,
@@ -386,7 +387,8 @@ impl ScreenCaptureKitCapturer {
             stream: None,
             stream_config: None,
             output: None,
-            queue: None,
+            video_queue: None,
+            audio_queue: None,
             display_origin: (0.0, 0.0),
             display_size: (width, height),
             last_crop: None,
@@ -422,15 +424,15 @@ impl ScreenCaptureKitCapturer {
             return;
         }
 
-        if self.last_rect_update.elapsed() < Duration::from_millis(28) {
+        if self.last_rect_update.elapsed() < Duration::from_millis(14) {
             return;
         }
         let moved_enough = match self.last_crop {
             Some(prev) => {
-                prev.x.abs_diff(rect.x) >= 2
-                    || prev.y.abs_diff(rect.y) >= 2
-                    || prev.w.abs_diff(rect.w) >= 2
-                    || prev.h.abs_diff(rect.h) >= 2
+                prev.x.abs_diff(rect.x) >= 1
+                    || prev.y.abs_diff(rect.y) >= 1
+                    || prev.w.abs_diff(rect.w) >= 1
+                    || prev.h.abs_diff(rect.h) >= 1
             }
             None => true,
         };
@@ -475,7 +477,7 @@ impl ScreenCaptureKitCapturer {
             config.setSampleRate(48_000);
             config.setChannelCount(2);
             config.setShowsCursor(true);
-            config.setQueueDepth(2);
+            config.setQueueDepth(1);
         }
 
         let stream = unsafe {
@@ -488,20 +490,21 @@ impl ScreenCaptureKitCapturer {
         };
         let output = FrameOutput::new(self.sink_id);
         let protocol = objc2::runtime::ProtocolObject::from_retained(output.clone());
-        let queue = DispatchQueue::new("ar.remote.screen.capture", None);
+        let video_queue = DispatchQueue::new("ar.remote.screen.video", None);
+        let audio_queue = DispatchQueue::new("ar.remote.screen.audio", None);
         unsafe {
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
                     &protocol,
                     SCStreamOutputType::Screen,
-                    Some(&queue),
+                    Some(&video_queue),
                 )
                 .map_err(|e| CaptureError::DeviceLost(format!("SCStreamOutput screen: {e}")))?;
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
                     &protocol,
                     SCStreamOutputType::Audio,
-                    Some(&queue),
+                    Some(&audio_queue),
                 )
                 .map_err(|e| CaptureError::DeviceLost(format!("SCStreamOutput audio: {e}")))?;
         }
@@ -525,7 +528,8 @@ impl ScreenCaptureKitCapturer {
         }
 
         self.output = Some(output);
-        self.queue = Some(queue);
+        self.video_queue = Some(video_queue);
+        self.audio_queue = Some(audio_queue);
         self.stream = Some(stream);
         self.stream_config = Some(config);
         Ok(())
@@ -627,7 +631,8 @@ impl VideoCapturer for ScreenCaptureKitCapturer {
             unsafe { stream.stopCaptureWithCompletionHandler(Some(&done)) };
         }
         self.output = None;
-        self.queue = None;
+        self.video_queue = None;
+        self.audio_queue = None;
         self.stream_config = None;
         self.last_crop = None;
         self.last_crop_was_zoomed = false;

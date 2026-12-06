@@ -40,7 +40,8 @@ class WebrtcClient {
   RTCPeerConnection? _peer;
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
-  MediaStream? _remoteStream;
+  MediaStream? _remoteVideoStream;
+  MediaStream? _remoteAudioStream;
   MediaStreamTrack? _remoteAudioTrack;
   Timer? _pingTimer;
   int _lastPingNonce = 0;
@@ -59,6 +60,12 @@ class WebrtcClient {
   }
 
   Future<void> connect() async {
+    try {
+      await WebRTC.initialize(options: const <String, dynamic>{
+        'zeroPlayoutDelay': true,
+        'bypassVoiceProcessing': true,
+      });
+    } catch (_) {}
     await renderer.initialize();
     await IosSystemBridge.configureReplayKitAudio();
 
@@ -105,19 +112,24 @@ class WebrtcClient {
       if (event.track.kind == 'audio') {
         _remoteAudioTrack = event.track;
         _remoteAudioTrack?.enabled = true;
-      }
-      if (event.streams.isNotEmpty) {
-        _remoteStream = event.streams.first;
-        renderer.srcObject = _remoteStream;
-      } else {
-        _remoteStream ??= await createLocalMediaStream('ar-remote-stream');
-        await _remoteStream!.addTrack(event.track);
-        renderer.srcObject = _remoteStream;
+        if (event.streams.isNotEmpty) {
+          _remoteAudioStream = event.streams.first;
+        }
+        onStream?.call();
+        return;
       }
       if (event.track.kind == 'video') {
+        if (event.streams.isNotEmpty) {
+          _remoteVideoStream = event.streams.first;
+          renderer.srcObject = _remoteVideoStream;
+        } else {
+          _remoteVideoStream ??= await createLocalMediaStream('ar-remote-video');
+          await _remoteVideoStream!.addTrack(event.track);
+          renderer.srcObject = _remoteVideoStream;
+        }
         _emitStatus('LIVE');
+        onStream?.call();
       }
-      onStream?.call();
     };
 
     _subscription = _channel!.stream.listen(
@@ -276,11 +288,13 @@ class WebrtcClient {
     await _subscription?.cancel();
     await _channel?.sink.close();
     await _peer?.close();
-    await _remoteStream?.dispose();
+    await _remoteVideoStream?.dispose();
+    await _remoteAudioStream?.dispose();
     await renderer.dispose();
     _peer = null;
     _channel = null;
-    _remoteStream = null;
+    _remoteVideoStream = null;
+    _remoteAudioStream = null;
     _remoteAudioTrack = null;
   }
 }

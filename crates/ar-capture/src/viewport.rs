@@ -151,10 +151,10 @@ impl SharedViewport {
                 let cy = raw_y.clamp(0.0, 1.0);
                 let dx = cx - state.focus_x;
                 let dy = cy - state.focus_y;
-                // Gentle deadzone prevents jitter during tiny click movements while
-                // keeping panning snappy on real cursor motion.
-                const DEADZONE: f32 = 0.03;
-                const SMOOTH: f32 = 0.28;
+                // Tight deadzone eliminates micro-jitter on clicks while keeping
+                // follow-cursor tracking snappy and responsive on compact screens.
+                const DEADZONE: f32 = 0.012;
+                const SMOOTH: f32 = 0.58;
                 if dx.abs() > DEADZONE || dy.abs() > DEADZONE {
                     state.focus_x = (state.focus_x + dx * SMOOTH).clamp(0.0, 1.0);
                     state.focus_y = (state.focus_y + dy * SMOOTH).clamp(0.0, 1.0);

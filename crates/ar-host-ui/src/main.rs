@@ -70,7 +70,7 @@ impl Default for HostApp {
             status_rx: None,
             last_status: HostStatus::default(),
             viewport: SharedViewport::new(),
-            fps_60: false,
+            fps_60: true,
             bitrate_kbps: 2_500,
         }
     }

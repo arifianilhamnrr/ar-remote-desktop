@@ -25,9 +25,10 @@ use objc2_core_video::{
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
-    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_Baseline_AutoLevel,
+    kVTCompressionPropertyKey_MaxFrameDelayCount, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_Baseline_AutoLevel,
+    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
     VTEncodeInfoFlags, VTSession, VTSessionSetProperty,
 };
@@ -140,39 +141,57 @@ impl VideoToolboxEncoder {
         })?;
         let req_hw_key =
             unsafe { kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder };
+        let low_lat_key =
+            unsafe { kVTVideoEncoderSpecification_EnableLowLatencyRateControl };
 
-        let hw_spec = if require_hardware {
-            Some(CFDictionary::<CFString, CFBoolean>::from_slices(
-                &[req_hw_key],
-                &[cf_true],
-            ))
-        } else {
-            None
-        };
-        let spec_ref: Option<&CFDictionary> = hw_spec.as_ref().map(|spec| unsafe {
-            &*((&**spec as *const CFDictionary<CFString, CFBoolean>) as *const CFDictionary)
-        });
-
+        // Prefer `EnableLowLatencyRateControl` (Apple Silicon), falling back cleanly
+        // when the GPU encoder (e.g. AMD VCN on Intel/Hackintosh) rejects it (-12903).
         let mut raw: *mut VTCompressionSession = std::ptr::null_mut();
-        let out = NonNull::new(&mut raw)
-            .ok_or_else(|| CodecError::HardwareUnavailable("null session pointer".into()))?;
-        let status = unsafe {
-            VTCompressionSession::create(
-                None,
-                width as i32,
-                height as i32,
-                kCMVideoCodecType_H264,
-                spec_ref,
-                None,
-                None,
-                None,
-                std::ptr::null_mut(),
-                out,
-            )
-        };
-        if status != 0 {
+        let mut last_status = -1;
+        for use_low_latency_rc in [true, false] {
+            let hw_spec = match (require_hardware, use_low_latency_rc) {
+                    (true, true) => Some(CFDictionary::<CFString, CFBoolean>::from_slices(
+                        &[req_hw_key, low_lat_key],
+                        &[cf_true, cf_true],
+                    )),
+                    (true, false) => Some(CFDictionary::<CFString, CFBoolean>::from_slices(
+                        &[req_hw_key],
+                        &[cf_true],
+                    )),
+                    (false, true) => Some(CFDictionary::<CFString, CFBoolean>::from_slices(
+                        &[low_lat_key],
+                        &[cf_true],
+                    )),
+                    (false, false) => None,
+                };
+            let spec_ref: Option<&CFDictionary> = hw_spec.as_ref().map(|spec| unsafe {
+                &*((&**spec as *const CFDictionary<CFString, CFBoolean>) as *const CFDictionary)
+            });
+
+            raw = std::ptr::null_mut();
+            let out = NonNull::new(&mut raw)
+                .ok_or_else(|| CodecError::HardwareUnavailable("null session pointer".into()))?;
+            last_status = unsafe {
+                VTCompressionSession::create(
+                    None,
+                    width as i32,
+                    height as i32,
+                    kCMVideoCodecType_H264,
+                    spec_ref,
+                    None,
+                    None,
+                    None,
+                    std::ptr::null_mut(),
+                    out,
+                )
+            };
+            if last_status == 0 && !raw.is_null() {
+                break;
+            }
+        }
+        if last_status != 0 {
             return Err(CodecError::HardwareUnavailable(format!(
-                "VTCompressionSessionCreate(hw={require_hardware}) status {status}"
+                "VTCompressionSessionCreate(hw={require_hardware}) status {last_status}"
             )));
         }
         let session = unsafe { Retained::from_raw(raw) }
@@ -192,6 +211,12 @@ impl VideoToolboxEncoder {
                 vt_sess,
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 Some(cf_false.as_ref()),
+            );
+            let zero_delay = CFNumber::new_i32(0);
+            let _ = VTSessionSetProperty(
+                vt_sess,
+                kVTCompressionPropertyKey_MaxFrameDelayCount,
+                Some(zero_delay.as_ref()),
             );
             let _ = VTSessionSetProperty(
                 vt_sess,

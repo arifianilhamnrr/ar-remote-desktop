@@ -21,16 +21,21 @@ use rtc::peer_connection::configuration::media_engine::{
     MIME_TYPE_H264, MIME_TYPE_OPUS, MediaEngine,
 };
 use rtc::peer_connection::transport::RTCIceCandidateInit;
+use rtc::rtp::codec::h264::H264Payloader;
+use rtc::rtp::extension::playout_delay_extension::PlayoutDelayExtension;
+use rtc::rtp::extension::HeaderExtension;
+use rtc::rtp::packetizer::Payloader;
 use rtc::rtp_transceiver::rtp_sender::{
     RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
-    RTCRtpEncodingParameters, RtpCodecKind,
+    RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RtpCodecKind,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, Mutex, Notify};
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::peer_connection::{
@@ -41,7 +46,13 @@ use webrtc::rtp_transceiver::RtpSender;
 use webrtc::runtime::default_runtime;
 
 pub const CHANNELS: [&str; 3] = ["ctrl-reliable", "input-fast", "telemetry"];
-const STREAM_ID: &str = "ar-stream";
+/// Keep video and audio in distinct MediaStream IDs so libwebrtc's A/V
+/// lip-sync synchronizer never delays video frames to wait for audio's NetEQ
+/// jitter buffer.
+const VIDEO_STREAM_ID: &str = "ar-video-stream";
+const AUDIO_STREAM_ID: &str = "ar-audio-stream";
+const PLAYOUT_DELAY_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
+const RTP_VIDEO_MTU: usize = 1180;
 const DEFAULT_H264_PT: u8 = 102;
 const DEFAULT_OPUS_PT: u8 = 111;
 
@@ -97,8 +108,12 @@ pub struct WebRtcPeer {
     peer: Arc<dyn PeerConnection>,
     channels: HashMap<String, Arc<dyn DataChannel>>,
     incoming: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
-    video_track: Option<Arc<TrackLocalStaticSample>>,
+    video_track: Option<Arc<TrackLocalStaticRTP>>,
     video_sender: Option<Arc<dyn RtpSender>>,
+    video_payloader: Mutex<H264Payloader>,
+    video_seq: AtomicU16,
+    video_start: Instant,
+    video_ts_base: u32,
     audio_track: Option<Arc<TrackLocalStaticSample>>,
     audio_sender: Option<Arc<dyn RtpSender>>,
     video_codec: RTCRtpCodecParameters,
@@ -180,6 +195,15 @@ impl WebRtcPeer {
             .register_codec(video_codec.clone(), RtpCodecKind::Video)
             .map_err(|e| TransportError::Signaling(format!("H264 codec: {e}")))?;
         media_engine
+            .register_header_extension(
+                RTCRtpHeaderExtensionCapability {
+                    uri: PLAYOUT_DELAY_URI.to_owned(),
+                },
+                RtpCodecKind::Video,
+                None,
+            )
+            .map_err(|e| TransportError::Signaling(format!("playout-delay ext: {e}")))?;
+        media_engine
             .register_codec(audio_codec.clone(), RtpCodecKind::Audio)
             .map_err(|e| TransportError::Signaling(format!("Opus codec: {e}")))?;
         let registry = register_default_interceptors(Registry::new(), &mut media_engine)
@@ -210,6 +234,10 @@ impl WebRtcPeer {
             incoming: incoming_rx,
             video_track: None,
             video_sender: None,
+            video_payloader: Mutex::new(H264Payloader::default()),
+            video_seq: AtomicU16::new(1),
+            video_start: Instant::now(),
+            video_ts_base: 0x0100_0000,
             audio_track: None,
             audio_sender: None,
             video_codec,
@@ -265,6 +293,10 @@ impl WebRtcPeer {
     }
 
     /// Attach the H.264 video track before creating the offer.
+    ///
+    /// Uses `TrackLocalStaticRTP` so every frame carries an exact 90 kHz
+    /// wall-clock RTP timestamp (zero jitter-buffer inflation after static
+    /// screen pauses) and the `playout-delay` (`0 ms..0 ms`) extension.
     pub async fn add_video_track(&mut self) -> Result<(), TransportError> {
         let encoding = RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
@@ -274,19 +306,13 @@ impl WebRtcPeer {
             codec: self.video_codec.rtp_codec.clone(),
             ..Default::default()
         };
-        let track = Arc::new(
-            TrackLocalStaticSample::new(
-                Instant::now(),
-                MediaStreamTrack::new(
-                    STREAM_ID.to_owned(),
-                    "ar-video".to_owned(),
-                    "ar-video".to_owned(),
-                    RtpCodecKind::Video,
-                    vec![encoding],
-                ),
-            )
-            .map_err(|e| TransportError::Signaling(format!("video track: {e}")))?,
-        );
+        let track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+            VIDEO_STREAM_ID.to_owned(),
+            "ar-video".to_owned(),
+            "ar-video".to_owned(),
+            RtpCodecKind::Video,
+            vec![encoding],
+        )));
         let sender = self
             .peer
             .add_track(track.clone() as Arc<dyn TrackLocal>)
@@ -297,7 +323,8 @@ impl WebRtcPeer {
         Ok(())
     }
 
-    /// Attach the Opus 48 kHz stereo audio track (same stream ID for A/V sync).
+    /// Attach the Opus 48 kHz stereo audio track on an independent stream ID so
+    /// audio NetEQ buffering never holds back video frames.
     pub async fn add_audio_track(&mut self) -> Result<(), TransportError> {
         let encoding = RTCRtpEncodingParameters {
             rtp_coding_parameters: RTCRtpCodingParameters {
@@ -311,7 +338,7 @@ impl WebRtcPeer {
             TrackLocalStaticSample::new(
                 Instant::now(),
                 MediaStreamTrack::new(
-                    STREAM_ID.to_owned(),
+                    AUDIO_STREAM_ID.to_owned(),
                     "ar-audio".to_owned(),
                     "ar-audio".to_owned(),
                     RtpCodecKind::Audio,
@@ -361,26 +388,54 @@ impl WebRtcPeer {
         }
     }
 
-    /// Push one already-encoded Annex-B H.264 access unit to the video track.
+    /// Push one already-encoded Annex-B H.264 access unit to the video track
+    /// with exact 90 kHz wall-clock RTP timestamp and `playout-delay = 0..0 ms`.
     pub async fn write_video(
         &self,
         data: Vec<u8>,
-        duration: Duration,
+        _duration: Duration,
     ) -> Result<(), TransportError> {
         let track = self
             .video_track
             .as_ref()
             .ok_or_else(|| TransportError::Signaling("video track not attached".into()))?;
         let pt = self.video_payload_type.load(Ordering::Acquire);
-        track
-            .sample_writer(self.video_ssrc, pt)
-            .write_sample(&Sample {
-                data: BytesMut::from(data.as_slice()).freeze(),
-                duration,
-                ..Sample::new(Instant::now())
-            })
-            .await
-            .map_err(|e| TransportError::Signaling(format!("write video sample (PT={pt}): {e}")))
+        let raw = BytesMut::from(data.as_slice()).freeze();
+        let payloads = {
+            let mut payloader = self.video_payloader.lock().await;
+            payloader
+                .payload(RTP_VIDEO_MTU, &raw)
+                .map_err(|e| TransportError::Signaling(format!("h264 payload: {e}")))?
+        };
+        if payloads.is_empty() {
+            return Ok(());
+        }
+        let rtp_ts = self
+            .video_ts_base
+            .wrapping_add((self.video_start.elapsed().as_secs_f64() * 90_000.0) as u32);
+        let exts = [HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0))];
+        let count = payloads.len();
+        for (i, payload) in payloads.into_iter().enumerate() {
+            let pkt = rtc::rtp::Packet {
+                header: rtc::rtp::header::Header {
+                    version: 2,
+                    padding: false,
+                    extension: false,
+                    marker: i == count - 1,
+                    payload_type: pt,
+                    sequence_number: self.video_seq.fetch_add(1, Ordering::Relaxed),
+                    timestamp: rtp_ts,
+                    ssrc: self.video_ssrc,
+                    ..Default::default()
+                },
+                payload,
+            };
+            track
+                .write_rtp_with_extensions(pkt, &exts)
+                .await
+                .map_err(|e| TransportError::Signaling(format!("write video rtp (PT={pt}): {e}")))?;
+        }
+        Ok(())
     }
 
     /// Push one 20 ms Opus packet to the audio track.

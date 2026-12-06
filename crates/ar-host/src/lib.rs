@@ -798,11 +798,12 @@ pub async fn run_with_viewport(
             while !*media_shutdown.borrow() {
                 capturer.sync_viewport(&media_viewport);
                 let cur_vp = media_viewport.snapshot();
-                if (cur_vp.zoom - last_vp.zoom).abs() > 0.005
-                    || cur_vp.follow_cursor != last_vp.follow_cursor
-                {
+                let zoom_changed = (cur_vp.zoom - last_vp.zoom).abs() > 0.005;
+                if zoom_changed || cur_vp.follow_cursor != last_vp.follow_cursor {
                     last_vp = cur_vp;
-                    media_kf.store(true, Ordering::Release);
+                    if zoom_changed {
+                        media_kf.store(true, Ordering::Release);
+                    }
                     media_status.send_modify(|s| {
                         s.zoom = cur_vp.zoom;
                         s.follow_cursor = cur_vp.follow_cursor;
@@ -812,13 +813,18 @@ pub async fn run_with_viewport(
                             if cur_vp.follow_cursor { "ON" } else { "OFF" }
                         );
                     });
-                    rt.block_on(media_state.broadcast(SignalingMessage::ViewportStatus {
-                        zoom: cur_vp.zoom,
-                        follow_cursor: cur_vp.follow_cursor,
-                    }));
+                    let st_broadcast = media_state.clone();
+                    rt.spawn(async move {
+                        st_broadcast
+                            .broadcast(SignalingMessage::ViewportStatus {
+                                zoom: cur_vp.zoom,
+                                follow_cursor: cur_vp.follow_cursor,
+                            })
+                            .await;
+                    });
                 }
 
-                let Some(frame) = capturer.next_frame(Duration::from_millis(33)) else {
+                let Some(frame) = capturer.next_frame(Duration::from_millis(16)) else {
                     continue;
                 };
 
@@ -914,7 +920,12 @@ pub async fn run_with_viewport(
                         s.encode_time_ms = avg_enc_ms;
                         s.audio_packets_per_sec = audio_pps;
                     });
-                    rt.block_on(media_state.broadcast(SignalingMessage::Telemetry(telemetry)));
+                    let st_broadcast = media_state.clone();
+                    rt.spawn(async move {
+                        st_broadcast
+                            .broadcast(SignalingMessage::Telemetry(telemetry))
+                            .await;
+                    });
                     captured = 0;
                     encoded = 0;
                     total_encode_ms = 0.0;

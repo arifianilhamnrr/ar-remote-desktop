@@ -14,6 +14,10 @@ async fn datachannel_and_av_tracks_round_trip_over_webrtc() {
     let offer = host.create_offer().await.expect("offer");
     assert!(offer.contains("a=candidate"), "offer should include ICE candidates");
     assert!(offer.contains("H264/90000"), "offer must include H264 video");
+    assert!(
+        offer.contains("playout-delay"),
+        "offer must advertise zero playout-delay RTP extension"
+    );
     assert!(offer.contains("opus/48000/2"), "offer must include Opus stereo audio");
 
     let mut client = WebRtcPeer::new().await.expect("client peer");

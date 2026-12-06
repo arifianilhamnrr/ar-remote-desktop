@@ -61,7 +61,7 @@ Seluruh pipeline MVP **macOS Hackintosh → iOS** selesai dibangun ulang dan sel
 ### B. Benchmark Performa Nyata
 | Metrik | Target | Hasil Terukur | Status |
 | :--- | :--- | :--- | :---: |
-| **Hardware VideoToolbox 720p NV12 (`--release`, `vt_probe`)** | `< 15 ms` | **`4.18 ms/frame` (~239 max FPS, `ENC: VT-HW`)** | ✅ |
+| **Hardware VideoToolbox 720p NV12 (`--release`, `vt_probe`)** | `< 15 ms` | **`4.17 ms/frame` (~240 max FPS, `ENC: VT-HW`, `MaxFrameDelayCount=0`)** | ✅ |
 | **OpenH264-Low 720p NV12 Fallback (`--release`, `vt_probe`)** | `< 35 ms` | **`9.79 ms/frame` (~102 max FPS, `ENC: SW-FAST`)** | ✅ |
 | **Opus 48kHz Stereo 10ms (`opus1` unit test)** | `10 ms frame` | **PASS** (1024-sample CoreAudio chunk → 2×10ms Opus) | ✅ |
 | **WebRTC H.264 + Opus + DC E2E (`webrtc_e2e`)** | `< 3s handshake` | **`0.62 s`** (connected + A/V + DataChannel) | ✅ |
