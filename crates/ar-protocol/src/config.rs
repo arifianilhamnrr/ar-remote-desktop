@@ -25,9 +25,9 @@ impl Default for SessionConfig {
         Self {
             width: 1280,
             height: 720,
-            fps: 30,
-            // 2.5 Mbps keeps 720p crisp on iPhone while avoiding 2.4 GHz Wi-Fi stalls.
-            video_bitrate_kbps: 2_500,
+            fps: 60,
+            // 4.0 Mbps keeps 720p60 razor-sharp on local Wi-Fi; crank up to 12-20 Mbps on 5 GHz / USB.
+            video_bitrate_kbps: 4_000,
             audio_bitrate_kbps: 128,
             audio_frame_ms: 20,
             prefer_hw_encoder: true,
@@ -57,9 +57,9 @@ impl SessionConfig {
         if !(15..=120).contains(&self.fps) {
             return Err(ProtocolError::InvalidConfig("fps must be 15..=120".into()));
         }
-        if !(100..=20_000).contains(&self.video_bitrate_kbps) {
+        if !(100..=30_000).contains(&self.video_bitrate_kbps) {
             return Err(ProtocolError::InvalidConfig(
-                "video bitrate must be 100..=20000 kbps".into(),
+                "video bitrate must be 100..=30000 kbps".into(),
             ));
         }
         if !(32..=256).contains(&self.audio_bitrate_kbps) {

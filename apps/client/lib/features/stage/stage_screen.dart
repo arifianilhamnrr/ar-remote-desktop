@@ -27,6 +27,7 @@ class StageScreen extends StatefulWidget {
     required this.telemetry,
     this.hostName,
     this.hostIp,
+    this.hostIps = const <String>[],
     this.hostPort = 7878,
     this.sessionToken,
     this.enableLiveCamera = true,
@@ -36,6 +37,7 @@ class StageScreen extends StatefulWidget {
   final TelemetryDto telemetry;
   final String? hostName;
   final String? hostIp;
+  final List<String> hostIps;
   final int hostPort;
   final String? sessionToken;
   final bool enableLiveCamera;
@@ -73,6 +75,7 @@ class _StageScreenState extends State<StageScreen> {
   /// laptop `Ctrl +` / `Ctrl -` / `Ctrl 0` hotkeys & Host GUI).
   double _hostZoom = 1.0;
   bool _hostFollowCursor = true;
+  int _hostBitrateKbps = 4000;
 
   /// Canvas layout, Screen Mirror & Split Webcam viewport transforms (saved inside Presets).
   StageLayoutMode _layoutMode = StageLayoutMode.floating;
@@ -306,6 +309,7 @@ class _StageScreenState extends State<StageScreen> {
     });
     final client = WebrtcClient(
       hostIp: widget.hostIp!,
+      hostIps: widget.hostIps,
       port: widget.hostPort,
       sessionToken: widget.sessionToken!,
       onStream: () {
@@ -317,7 +321,12 @@ class _StageScreenState extends State<StageScreen> {
       },
       onTelemetry: (dto) {
         if (mounted) {
-          setState(() => _liveTelemetry = dto);
+          setState(() {
+            _liveTelemetry = dto;
+            if (dto.bitrateKbps > 0) {
+              _hostBitrateKbps = dto.bitrateKbps;
+            }
+          });
         }
       },
       onStatusChanged: (status) {
@@ -851,6 +860,66 @@ class _StageScreenState extends State<StageScreen> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 12),
+                BrutalCard(
+                  color: BrutalColors.paperAlt,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('BITRATE STREAM (LIVE)',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          BrutalBadge(
+                            label: '${(_hostBitrateKbps / 1000).toStringAsFixed(1)} MBPS',
+                            color: BrutalColors.blue,
+                            small: true,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final kbps in const [
+                            2500,
+                            4000,
+                            6000,
+                            8000,
+                            12000,
+                            16000,
+                            20000,
+                          ])
+                            BrutalButton(
+                              label: kbps % 1000 == 0
+                                  ? '${kbps ~/ 1000}M'
+                                  : '${(kbps / 1000).toStringAsFixed(1)}M',
+                              small: true,
+                              variant: _hostBitrateKbps == kbps
+                                  ? BrutalVariant.primary
+                                  : BrutalVariant.ghost,
+                              onPressed: () {
+                                setState(() => _hostBitrateKbps = kbps);
+                                setSheetState(() {});
+                                _client?.setHostBitrate(kbps);
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Naikkan ke 8M–20M untuk ketajaman maksimal via Wi-Fi 5GHz atau kabel USB (langsung berubah tanpa putus koneksi).',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 14),
                 _buildLayoutControls(update),
                 const SizedBox(height: 16),
@@ -1116,6 +1185,66 @@ class _StageScreenState extends State<StageScreen> {
                       const SizedBox(height: 6),
                       Text(
                         'Crop tajam langsung di laptop sebelum encode (bukan zoom pecah). Shortcut laptop: Ctrl + / Ctrl - / Ctrl 0 • Ctrl+Opt/Alt+F.',
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                BrutalCard(
+                  color: BrutalColors.paperAlt,
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('BITRATE STREAM (LIVE)',
+                              style: Theme.of(context).textTheme.titleMedium),
+                          BrutalBadge(
+                            label: '${(_hostBitrateKbps / 1000).toStringAsFixed(1)} MBPS',
+                            color: BrutalColors.blue,
+                            small: true,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final kbps in const [
+                            2500,
+                            4000,
+                            6000,
+                            8000,
+                            12000,
+                            16000,
+                            20000,
+                          ])
+                            BrutalButton(
+                              label: kbps % 1000 == 0
+                                  ? '${kbps ~/ 1000}M'
+                                  : '${(kbps / 1000).toStringAsFixed(1)}M',
+                              small: true,
+                              variant: _hostBitrateKbps == kbps
+                                  ? BrutalVariant.primary
+                                  : BrutalVariant.ghost,
+                              onPressed: () {
+                                setState(() => _hostBitrateKbps = kbps);
+                                setSheetState(() {});
+                                _client?.setHostBitrate(kbps);
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Naikkan ke 8M–20M untuk ketajaman maksimal via Wi-Fi 5GHz atau kabel USB (langsung berubah tanpa putus koneksi).',
                         style: Theme.of(context)
                             .textTheme
                             .bodyMedium
@@ -2486,6 +2615,14 @@ class _StageScreenState extends State<StageScreen> {
                     color: isLive ? BrutalColors.mint : BrutalColors.yellow,
                     small: true,
                   ),
+                  if (_client?.isUsbConnection == true) ...[
+                    const SizedBox(width: 6),
+                    const BrutalBadge(
+                      label: '⚡ USB',
+                      color: BrutalColors.yellow,
+                      small: true,
+                    ),
+                  ],
                   if (_hostZoom > 1.01) ...[
                     const SizedBox(width: 6),
                     GestureDetector(

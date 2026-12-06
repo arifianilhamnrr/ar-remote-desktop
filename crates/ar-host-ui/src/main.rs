@@ -8,12 +8,15 @@
 
 use ar_host::config::HostConfig;
 use ar_host::{
-    default_pairing_bundle, request_screen_capture_permission, screen_capture_permission,
-    HostStatus, PairingBundle, SharedViewport,
+    default_pairing_bundle_for_mode, primary_usb_label, request_screen_capture_permission,
+    screen_capture_permission, HostRuntimeControls, HostStatus, LinkMode, PairingBundle,
+    SharedViewport,
 };
 use eframe::egui;
 use qrcode::{Color, QrCode};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 // Neobrutalism palette (docs/DESIGN.md)
@@ -54,12 +57,17 @@ struct HostApp {
     status_rx: Option<watch::Receiver<HostStatus>>,
     last_status: HostStatus,
     viewport: SharedViewport,
+    live_bitrate_kbps: Arc<AtomicU32>,
+    last_usb_poll: Instant,
+    res_1080p: bool,
     fps_60: bool,
     bitrate_kbps: u32,
+    link_mode: LinkMode,
 }
 
 impl Default for HostApp {
     fn default() -> Self {
+        let initial_bitrate = 4_000;
         Self {
             running: false,
             bundle: None,
@@ -70,8 +78,12 @@ impl Default for HostApp {
             status_rx: None,
             last_status: HostStatus::default(),
             viewport: SharedViewport::new(),
+            live_bitrate_kbps: Arc::new(AtomicU32::new(initial_bitrate)),
+            last_usb_poll: Instant::now(),
+            res_1080p: false,
             fps_60: true,
-            bitrate_kbps: 2_500,
+            bitrate_kbps: initial_bitrate,
+            link_mode: LinkMode::Auto,
         }
     }
 }
@@ -79,9 +91,20 @@ impl Default for HostApp {
 impl HostApp {
     fn start_host(&mut self) {
         let mut config = HostConfig::default();
+        if self.res_1080p {
+            config.quality.width = 1920;
+            config.quality.height = 1080;
+        } else {
+            config.quality.width = 1280;
+            config.quality.height = 720;
+        }
         config.quality.fps = if self.fps_60 { 60 } else { 30 };
         config.quality.video_bitrate_kbps = self.bitrate_kbps;
-        let bundle = default_pairing_bundle(&config);
+        self.live_bitrate_kbps
+            .store(self.bitrate_kbps, Ordering::Release);
+
+        let link_mode = self.link_mode;
+        let bundle = default_pairing_bundle_for_mode(&config, link_mode);
         self.qr = QrMatrix::from_uri(&bundle.qr.to_uri());
         self.bundle = Some(bundle.clone());
         self.running = true;
@@ -92,8 +115,11 @@ impl HostApp {
         let (status_tx, status_rx) = watch::channel(HostStatus {
             running: true,
             screen_permission: screen_capture_permission(),
+            bitrate_kbps: self.bitrate_kbps,
             zoom: vp_snap.zoom,
             follow_cursor: vp_snap.follow_cursor,
+            link_mode,
+            usb_link: primary_usb_label(),
             active_pairing: Some(bundle.clone()),
             last_event: "Starting mDNS + signaling + WebRTC...".to_owned(),
             ..HostStatus::default()
@@ -103,17 +129,21 @@ impl HostApp {
         self.refresh_seq = 0;
         self.status_rx = Some(status_rx);
 
-        let viewport = self.viewport.clone();
+        let controls = HostRuntimeControls {
+            viewport: self.viewport.clone(),
+            bitrate_kbps: self.live_bitrate_kbps.clone(),
+            link_mode,
+        };
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
             {
                 Ok(runtime) => {
-                    if let Err(error) = runtime.block_on(ar_host::run_with_viewport(
+                    if let Err(error) = runtime.block_on(ar_host::run_with_session_controls(
                         config,
                         bundle,
-                        viewport,
+                        controls,
                         shutdown_rx,
                         refresh_rx,
                         status_tx.clone(),
@@ -259,6 +289,7 @@ impl eframe::App for HostApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(rx) = &self.status_rx {
             self.last_status = rx.borrow().clone();
+            self.bitrate_kbps = self.live_bitrate_kbps.load(Ordering::Acquire);
             if self.running && !self.last_status.running {
                 self.running = false;
             }
@@ -273,6 +304,9 @@ impl eframe::App for HostApp {
                     self.bundle = Some(latest.clone());
                 }
             }
+        } else if self.last_usb_poll.elapsed() >= Duration::from_secs(2) {
+            self.last_usb_poll = Instant::now();
+            self.last_status.usb_link = primary_usb_label();
         }
         ctx.request_repaint_after(Duration::from_millis(150));
 
@@ -315,6 +349,7 @@ impl eframe::App for HostApp {
                                 .size(24.0)
                                 .color(INK_BLACK),
                         );
+                        brutal_badge(ui, concat!("v", env!("CARGO_PKG_VERSION")), BG_ALT);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (badge_txt, badge_col) = if self.last_status.client_connected {
                                 ("● STREAMING", ACCENT_MINT)
@@ -361,12 +396,31 @@ impl eframe::App for HostApp {
 
                     // Start / Kill-Switch controls
                     if !self.running {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("TARGET FPS:").strong().monospace());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("VIDEO:").strong().monospace());
+                            if ui
+                                .selectable_label(
+                                    !self.res_1080p,
+                                    egui::RichText::new("720p").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.res_1080p = false;
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.res_1080p,
+                                    egui::RichText::new("1080p").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.res_1080p = true;
+                            }
+                            ui.separator();
                             if ui
                                 .selectable_label(
                                     !self.fps_60,
-                                    egui::RichText::new("720p @ 30").strong(),
+                                    egui::RichText::new("30 FPS").strong(),
                                 )
                                 .clicked()
                             {
@@ -375,7 +429,7 @@ impl eframe::App for HostApp {
                             if ui
                                 .selectable_label(
                                     self.fps_60,
-                                    egui::RichText::new("720p @ 60").strong(),
+                                    egui::RichText::new("60 FPS").strong(),
                                 )
                                 .clicked()
                             {
@@ -383,25 +437,63 @@ impl eframe::App for HostApp {
                             }
                         });
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("BITRATE:").strong().monospace());
-                            for (kbps, label) in [
-                                (1_500u32, "1.5M (2.4GHz)"),
-                                (2_500u32, "2.5M"),
-                                (4_000u32, "4.0M (5GHz/USB)"),
-                            ] {
-                                if ui
-                                    .selectable_label(
-                                        self.bitrate_kbps == kbps,
-                                        egui::RichText::new(label).strong(),
-                                    )
-                                    .clicked()
-                                {
-                                    self.bitrate_kbps = kbps;
-                                }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("KONEKSI:").strong().monospace());
+                            if ui
+                                .selectable_label(
+                                    self.link_mode == LinkMode::Auto,
+                                    egui::RichText::new("AUTO (USB + WI-FI)").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.link_mode = LinkMode::Auto;
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.link_mode == LinkMode::UsbOnly,
+                                    egui::RichText::new("⚡ USB KABEL ONLY").strong(),
+                                )
+                                .clicked()
+                            {
+                                self.link_mode = LinkMode::UsbOnly;
                             }
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
+                    }
+
+                    // Live Bitrate selector (works both before start AND live while streaming!)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(if self.running {
+                                "BITRATE LIVE:"
+                            } else {
+                                "BITRATE:"
+                            })
+                            .strong()
+                            .monospace(),
+                        );
+                        for (kbps, label) in [
+                            (2_500u32, "2.5M"),
+                            (4_000u32, "4M"),
+                            (6_000u32, "6M"),
+                            (8_000u32, "8M"),
+                            (12_000u32, "12M"),
+                            (16_000u32, "16M"),
+                            (20_000u32, "20M"),
+                        ] {
+                            let selected = self.bitrate_kbps == kbps;
+                            if ui
+                                .selectable_label(selected, egui::RichText::new(label).strong())
+                                .clicked()
+                            {
+                                self.bitrate_kbps = kbps;
+                                self.live_bitrate_kbps.store(kbps, Ordering::Release);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    if !self.running {
                         if brutal_button(ui, "▶ START HOST (H.264 + OPUS)", ACCENT_YELLOW).clicked()
                         {
                             self.start_host();
@@ -443,6 +535,14 @@ impl eframe::App for HostApp {
                             );
                             brutal_badge(
                                 ui,
+                                &format!("{:.1} MBPS", self.bitrate_kbps as f32 / 1000.0),
+                                ACCENT_YELLOW,
+                            );
+                            if let Some(usb) = &self.last_status.usb_link {
+                                brutal_badge(ui, &format!("⚡ {usb}"), ACCENT_MINT);
+                            }
+                            brutal_badge(
+                                ui,
                                 if self.last_status.audio_muted {
                                     "AUDIO MUTED"
                                 } else {
@@ -461,6 +561,14 @@ impl eframe::App for HostApp {
                                 .monospace()
                                 .size(11.5)
                                 .color(INK_BLACK),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Mode Kabel USB: colok HP -> nyalakan Personal Hotspot (iPhone: USB Only) / USB Tethering (Android) untuk 12-20 Mbps latency <10ms.",
+                            )
+                            .size(10.0)
+                            .color(INK_BLACK),
                         );
                     });
 

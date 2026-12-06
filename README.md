@@ -8,6 +8,7 @@
 
 - **Rust-First Host (`AR // HOST`):** Zero-Electron native Rust daemon + `egui` Neobrutalism GUI (`~12 MB`), hardware-accelerated **VideoToolbox H.264 (`~4.2 ms/frame`)** on macOS, tuned **OpenH264** low-latency fallback, **pure-Rust Opus 48 kHz stereo** system audio, WebRTC DTLS-SRTP encryption, LAN mDNS auto-discovery, and **auto-refreshing QR Code + 6-digit PIN**.
 - **Host-Side Zoom & Smooth Follow-Cursor (`Ctrl +` / `Ctrl -` / `Ctrl 0`):** Pre-encode hardware crop-zoom (`1.0×` – `4.0×`) that automatically follows your laptop cursor smoothly so small desktop UI/text stays razor-sharp on compact phone screens — controllable via global laptop hotkeys (`Ctrl +`, `Ctrl -`, `Ctrl 0`, `Ctrl+Opt/Alt+F`), Host GUI, or directly from the phone (`SCREEN -> HOST ZOOM`).
+- **USB Wired Low-Latency Mode & Live High Bitrate (`2.5–20 Mbps`, `720p/1080p` @ `60 FPS`):** Zero-playout-delay WebRTC (`0 ms` jitter hold), decoupled A/V streams, live bitrate switching without reconnecting (Host GUI & phone), plus automatic **USB cable routing** (`iPhone Personal Hotspot USB`, `Android USB Tethering`, macOS `USB-NCM`, `AUTO` or `⚡ USB ONLY`).
 - **5-Platform Capture & Clients:**
   - **Host:** macOS (`ScreenCaptureKit`), Linux Wayland/PipeWire + X11 (`xcap` + `cpal`), Windows (`DXGI` + `WASAPI Loopback`).
   - **Client:** iOS, Android, macOS, Linux, Windows (Flutter + `flutter_rust_bridge` v2 + `flutter_webrtc`).
@@ -33,7 +34,7 @@ Ready-to-install packages are published automatically on [GitHub Releases](https
 
 ---
 
-## Building & Packaging Locally
+## Building, Packaging & Versioning (SemVer)
 
 ```bash
 # Run all tests
@@ -54,6 +55,11 @@ cd packaging/linux && makepkg -si
 
 # Package iOS (.ipa)
 ./scripts/package-ios-ipa.sh
+
+# Bump Semantic Version (MAJOR.MINOR.PATCH) & trigger automatic GitHub Release
+./scripts/bump-version.sh minor   # or: patch / major / 0.3.0
+git add -A && git commit -m "chore(release): bump to vX.Y.Z"
+git tag vX.Y.Z && git push origin main --tags
 ```
 
 ```powershell

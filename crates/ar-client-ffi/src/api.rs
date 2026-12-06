@@ -314,7 +314,7 @@ mod tests {
         let report = health_check();
         assert!(report.ok);
         assert_eq!(report.protocol_version, ar_protocol::PROTOCOL_VERSION);
-        assert_eq!(report.default_config.fps, 30);
+        assert_eq!(report.default_config.fps, 60);
     }
 
     #[test]

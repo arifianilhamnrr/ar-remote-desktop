@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/ios_system_bridge.dart';
 import '../../core/rust_bridge.dart';
+import '../../core/webrtc_client.dart';
 import '../../src/bridge/generated/api.dart'
     show DeviceDto, HealthReportDto, TelemetryDto;
 import '../../theme/brutal_tokens.dart';
@@ -126,6 +127,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _openStage(
         hostName: qr.hostId,
         hostIp: qr.ips.first,
+        hostIps: qr.ips,
         hostPort: qr.port,
         sessionToken: token,
       );
@@ -451,6 +453,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   void _openStage({
     required String hostName,
     required String hostIp,
+    List<String> hostIps = const <String>[],
     required int hostPort,
     required String sessionToken,
   }) {
@@ -460,6 +463,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           telemetry: widget.loopback ?? RustBridge.loopbackSelfTest(),
           hostName: hostName,
           hostIp: hostIp,
+          hostIps: hostIps.isEmpty ? <String>[hostIp] : hostIps,
           hostPort: hostPort,
           sessionToken: sessionToken,
         ),
@@ -483,9 +487,17 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         title: Text('AR // REMOTE', style: Theme.of(context).textTheme.titleLarge),
         actions: [
           Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: BrutalBadge(
+              label: 'v${widget.health.version}',
+              color: BrutalColors.paperAlt,
+              small: true,
+            ),
+          ),
+          Padding(
             padding: const EdgeInsets.only(right: 14),
             child: BrutalBadge(
-              label: widget.health.ok ? 'WIFI LAN' : 'CORE ERR',
+              label: widget.health.ok ? 'USB / LAN' : 'CORE ERR',
               color: widget.health.ok ? BrutalColors.mint : BrutalColors.danger,
               small: true,
             ),
@@ -525,7 +537,32 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               ),
             ],
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
+            BrutalCard(
+              color: BrutalColors.paperAlt,
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const BrutalBadge(
+                    label: '⚡ USB',
+                    color: BrutalColors.yellow,
+                    small: true,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Mode Kabel USB (<10ms & 12–20 Mbps): colok kabel ke laptop lalu aktifkan Personal Hotspot (iPhone: USB Only) atau USB Tethering (Android). Host otomatis memprioritaskan rute kabel USB!',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -579,6 +616,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                             _openStage(
                               hostName: device.name,
                               hostIp: ip,
+                              hostIps: device.addresses,
                               hostPort: device.port,
                               sessionToken: cachedToken,
                             );
@@ -603,6 +641,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                         color: _osColor(device.osBadge),
                                         small: true,
                                       ),
+                                      if (device.addresses.any(WebrtcClient.isUsbHostIp)) ...[
+                                        const SizedBox(width: 6),
+                                        const BrutalBadge(
+                                          label: '⚡ USB',
+                                          color: BrutalColors.yellow,
+                                          small: true,
+                                        ),
+                                      ],
                                       const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
@@ -640,7 +686,32 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 ],
               ),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
+            BrutalCard(
+              color: BrutalColors.paperAlt,
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const BrutalBadge(
+                    label: '⚡ USB',
+                    color: BrutalColors.yellow,
+                    small: true,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Mode Kabel USB (<10ms & 12–20 Mbps): colok kabel ke laptop lalu aktifkan Personal Hotspot (iPhone: USB Only) atau USB Tethering (Android). Host otomatis memprioritaskan rute kabel USB!',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Expanded(

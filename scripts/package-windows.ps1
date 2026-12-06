@@ -3,11 +3,19 @@
 #   - AR-Remote-Host-<ver>-windows-x64-setup.exe (Inno Setup installer when ISCC is available)
 #   - AR-Remote-Client-<ver>-windows-x64.zip (Flutter Windows Desktop Client when built)
 param(
-    [string]$Version = "0.1.0"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $CargoToml = Get-Content (Join-Path $Root "Cargo.toml") -Raw
+    if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        $Version = "0.2.0"
+    }
+}
 $Dist = Join-Path $Root "dist"
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 

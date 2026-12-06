@@ -146,7 +146,7 @@ mod tests {
         );
         transport.connect(&SessionConfig::default()).unwrap();
         assert!(transport.is_connected());
-        assert_eq!(transport.config().unwrap().fps, 30);
+        assert_eq!(transport.config().unwrap().fps, 60);
         transport
             .send_input(InputEvent::MouseMoveRel { dx: 0.1, dy: -0.2 })
             .unwrap();

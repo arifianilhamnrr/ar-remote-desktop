@@ -9,7 +9,8 @@ set -euo pipefail
 # Usage: VERSION=0.1.0 ./scripts/package-linux.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+DEFAULT_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-${DEFAULT_VER:-0.2.0}}"
 ARCH_UNAME="$(uname -m)"
 case "$ARCH_UNAME" in
   x86_64)  DEB_ARCH="amd64"; APPIMAGE_ARCH="x86_64" ;;

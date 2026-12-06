@@ -18,6 +18,7 @@ import 'ios_system_bridge.dart';
 class WebrtcClient {
   WebrtcClient({
     required this.hostIp,
+    this.hostIps = const <String>[],
     required this.port,
     required this.sessionToken,
     this.clientName = 'iPhone',
@@ -28,6 +29,7 @@ class WebrtcClient {
   });
 
   final String hostIp;
+  final List<String> hostIps;
   final int port;
   final String sessionToken;
   final String clientName;
@@ -47,11 +49,19 @@ class WebrtcClient {
   int _lastPingNonce = 0;
   DateTime? _lastPingSentAt;
   int _latestRttMs = 0;
+  String? _connectedIp;
   bool _disposed = false;
 
   bool get hasStream => renderer.srcObject != null;
   bool get hasAudio => _remoteAudioTrack != null;
   int get latestRttMs => _latestRttMs;
+  String get activeHostIp => _connectedIp ?? hostIp;
+  bool get isUsbConnection => isUsbHostIp(activeHostIp);
+
+  static bool isUsbHostIp(String ip) =>
+      ip.startsWith('172.20.10.') ||
+      ip.startsWith('192.168.42.') ||
+      ip.startsWith('169.254.');
 
   void _emitStatus(String status) {
     if (!_disposed) {
@@ -71,9 +81,29 @@ class WebrtcClient {
 
     _emitStatus('CONNECTING SIGNALING...');
     final encodedToken = Uri.encodeQueryComponent(sessionToken);
-    final uri = Uri.parse('ws://$hostIp:$port/signal?token=$encodedToken');
-    _channel = WebSocketChannel.connect(uri);
-    await _channel!.ready;
+    final candidates = <String>[
+      if (hostIps.isNotEmpty) ...hostIps,
+      if (!hostIps.contains(hostIp)) hostIp,
+    ];
+    Object? lastConnectError;
+    for (final candidateIp in candidates) {
+      final uri = Uri.parse('ws://$candidateIp:$port/signal?token=$encodedToken');
+      final ws = WebSocketChannel.connect(uri);
+      try {
+        await ws.ready.timeout(const Duration(seconds: 3));
+        _channel = ws;
+        _connectedIp = candidateIp;
+        break;
+      } catch (err) {
+        lastConnectError = err;
+        try {
+          await ws.sink.close();
+        } catch (_) {}
+      }
+    }
+    if (_channel == null) {
+      throw lastConnectError ?? StateError('Tidak dapat terhubung ke signaling host');
+    }
 
     _peer = await createPeerConnection(const <String, dynamic>{
       'iceServers': <Map<String, dynamic>>[],
@@ -241,6 +271,14 @@ class WebrtcClient {
     _sendJson(<String, dynamic>{
       'type': 'control',
       'command': <String, dynamic>{'mute_audio': muted},
+    });
+  }
+
+  /// Adjust host encoder bitrate live (`500..=30000` kbps) without reconnecting.
+  void setHostBitrate(int kbps) {
+    _sendJson(<String, dynamic>{
+      'type': 'control',
+      'command': <String, dynamic>{'set_bitrate': kbps.clamp(500, 30000)},
     });
   }
 

@@ -8,7 +8,7 @@ import 'package:ar_client/theme/brutal_tokens.dart';
 
 HealthReportDto fakeHealth() => HealthReportDto(
       ok: true,
-      version: '0.1.0',
+      version: '0.2.0',
       protocolVersion: 1,
       targetOs: 'macos',
       defaultConfig: const SessionConfigDto(
@@ -76,6 +76,8 @@ void main() {
     expect(find.text('SCREEN MIRROR'), findsOneWidget);
     expect(find.text('HOST ZOOM (FOLLOW CURSOR)'), findsOneWidget);
     expect(find.text('FOLLOW: ON'), findsOneWidget);
+    expect(find.text('BITRATE STREAM (LIVE)'), findsOneWidget);
+    expect(find.text('20M'), findsOneWidget);
     expect(find.text('GAME ATAS'), findsOneWidget);
     expect(find.text('CAM ATAS'), findsOneWidget);
     expect(find.text('ROTASI SCREEN'), findsOneWidget);
@@ -95,6 +97,8 @@ void main() {
     expect(find.text('ROTASI WEBCAM'), findsOneWidget);
     expect(find.text('WEBCAM SIZE'), findsOneWidget);
     expect(find.text('↖ KIRI ATAS'), findsOneWidget);
+    await tester.ensureVisible(find.text('GAME ATAS'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('GAME ATAS'));
     await tester.pumpAndSettle();
     expect(find.text('RASIO SPLIT'), findsOneWidget);

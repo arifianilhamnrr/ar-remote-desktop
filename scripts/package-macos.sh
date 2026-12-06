@@ -9,7 +9,8 @@ set -euo pipefail
 # Usage: VERSION=0.1.0 ./scripts/package-macos.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+DEFAULT_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-${DEFAULT_VER:-0.2.0}}"
 ARCH="$(uname -m)"
 DIST="$ROOT/dist"
 WORK="$(mktemp -d)"

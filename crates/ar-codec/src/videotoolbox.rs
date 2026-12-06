@@ -624,14 +624,24 @@ impl VideoEncoder for VideoToolboxEncoder {
     }
 
     fn set_bitrate(&mut self, kbps: u32) {
-        self.bitrate_kbps = kbps;
+        let clamped = kbps.clamp(500, 30_000);
+        self.bitrate_kbps = clamped;
         unsafe {
             let vt_sess: &VTSession = &self.session;
-            let bitrate_num = CFNumber::new_i32((kbps.saturating_mul(1000)) as i32);
+            let bitrate_num = CFNumber::new_i32((clamped.saturating_mul(1000)) as i32);
             let _ = VTSessionSetProperty(
                 vt_sess,
                 kVTCompressionPropertyKey_AverageBitRate,
                 Some(bitrate_num.as_ref()),
+            );
+            let max_bytes_per_sec = ((clamped as f64) * 1000.0 / 8.0 * 1.5).round() as i32;
+            let limit_bytes = CFNumber::new_i32(max_bytes_per_sec.max(64_000));
+            let limit_secs = CFNumber::new_f64(1.0);
+            let limits = CFArray::<CFNumber>::from_retained_objects(&[limit_bytes, limit_secs]);
+            let _ = VTSessionSetProperty(
+                vt_sess,
+                kVTCompressionPropertyKey_DataRateLimits,
+                Some(limits.as_ref()),
             );
         }
     }

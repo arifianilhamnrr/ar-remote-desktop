@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. 0.1.0)"
+        description: "Release version tag (SemVer e.g. 0.2.0; leave blank to read Cargo.toml)"
         required: false
-        default: "0.1.0"
+        default: ""
 
 permissions:
   contents: write
@@ -62,8 +62,11 @@ jobs:
 
       - name: Package .deb, .AppImage & .tar.gz
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
           VERSION="${VERSION#v}"
           chmod +x scripts/package-linux.sh
           VERSION="$VERSION" ./scripts/package-linux.sh
@@ -109,8 +112,11 @@ jobs:
 
       - name: Package .dmg, .pkg & .ipa
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
           VERSION="${VERSION#v}"
           VERSION="$VERSION" ./scripts/package-macos.sh
           if [ -d apps/client/build/ios/iphoneos/Runner.app ]; then
@@ -148,10 +154,14 @@ jobs:
       - name: Package Windows .exe installer & .zip
         shell: pwsh
         env:
-          RAW_VER: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+          RAW_VER: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
-          $ver = $env:RAW_VER -replace '^v',''
-          .\scripts\package-windows.ps1 -Version $ver
+          $ver = ($env:RAW_VER -replace '^v','').Trim()
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            .\scripts\package-windows.ps1
+          } else {
+            .\scripts\package-windows.ps1 -Version $ver
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -180,8 +190,11 @@ jobs:
 
       - name: Build & Package Android ARM64 APK
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version || '0.1.0' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
           VERSION="${VERSION#v}"
           chmod +x scripts/package-android.sh
           VERSION="$VERSION" ./scripts/package-android.sh
@@ -197,6 +210,19 @@ jobs:
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve SemVer release tag
+        id: ver
+        env:
+          RAW_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+        run: |
+          VER="${RAW_TAG#v}"
+          if [ -z "$VER" ]; then
+            VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -207,6 +233,6 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', inputs.version || '0.1.0') }}
+          tag_name: ${{ steps.ver.outputs.tag }}
           generate_release_notes: true
           files: release-assets/*

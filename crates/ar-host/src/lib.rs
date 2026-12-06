@@ -30,6 +30,54 @@ pub enum HostError {
 
 pub use config::HostConfig;
 
+/// Connection transport preference on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkMode {
+    /// Prefer USB tethering when plugged in while keeping Wi-Fi/LAN as parallel ICE candidate.
+    #[default]
+    Auto,
+    /// Strictly advertise and bind USB cable interfaces only (zero Wi-Fi traffic).
+    UsbOnly,
+}
+
+/// Detected direct USB wired network link between laptop and phone (`F-13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbLinkInfo {
+    pub kind: &'static str,
+    pub iface: String,
+    pub ip: String,
+    /// `true` for RFC 1918 USB tethering (`172.20.10.x` iPhone / `192.168.42.x` or `usb*`/`rndis*` Android);
+    /// `false` for macOS link-local direct Apple USB-NCM (`169.254.x.x`).
+    pub is_routable_tether: bool,
+}
+
+impl UsbLinkInfo {
+    pub fn display_label(&self) -> String {
+        format!("{} ({})", self.kind, self.ip)
+    }
+}
+
+/// Shared runtime controls updated live by the Host GUI, global hotkeys, or
+/// remote phone client without restarting the stream.
+#[derive(Clone)]
+pub struct HostRuntimeControls {
+    pub viewport: SharedViewport,
+    pub bitrate_kbps: Arc<std::sync::atomic::AtomicU32>,
+    pub link_mode: LinkMode,
+}
+
+impl HostRuntimeControls {
+    pub fn new(initial_bitrate_kbps: u32, link_mode: LinkMode) -> Self {
+        Self {
+            viewport: SharedViewport::new(),
+            bitrate_kbps: Arc::new(std::sync::atomic::AtomicU32::new(
+                initial_bitrate_kbps.clamp(500, 30_000),
+            )),
+            link_mode,
+        }
+    }
+}
+
 /// Live operational snapshot observed by `ar-host-ui` or CLI logs.
 #[derive(Debug, Clone)]
 pub struct HostStatus {
@@ -42,10 +90,13 @@ pub struct HostStatus {
     pub capture_fps: f32,
     pub encode_fps: f32,
     pub encode_time_ms: f32,
+    pub bitrate_kbps: u32,
     pub audio_packets_per_sec: f32,
     pub audio_muted: bool,
     pub zoom: f32,
     pub follow_cursor: bool,
+    pub link_mode: LinkMode,
+    pub usb_link: Option<String>,
     pub active_pairing: Option<PairingBundle>,
     pub last_event: String,
 }
@@ -62,10 +113,13 @@ impl Default for HostStatus {
             capture_fps: 0.0,
             encode_fps: 0.0,
             encode_time_ms: 0.0,
+            bitrate_kbps: SessionConfig::default().video_bitrate_kbps,
             audio_packets_per_sec: 0.0,
             audio_muted: false,
             zoom: 1.0,
             follow_cursor: true,
+            link_mode: LinkMode::Auto,
+            usb_link: primary_usb_label(),
             active_pairing: None,
             last_event: "Idle — press START HOST".to_owned(),
         }
@@ -162,9 +216,104 @@ fn is_virtual_interface(name: &str) -> bool {
     VIRTUAL_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// All routable LAN IPv4 addresses, with the OS default-route Wi-Fi/LAN IP
-/// guaranteed FIRST and virtual tunnel interfaces (`feth*`, `utun*`, etc.) excluded.
-pub fn lan_addresses() -> Vec<String> {
+/// Classify whether an active IPv4 network interface is a direct phone USB link
+/// (iPhone Personal Hotspot USB `172.20.10.x`, Android USB Tethering `usb*`/`rndis*`/`192.168.42.x`,
+/// or macOS direct Apple USB-NCM `169.254.x.x`).
+pub fn classify_usb_interface(iface_name: &str, ip: std::net::Ipv4Addr) -> Option<UsbLinkInfo> {
+    if ip.is_loopback() || ip.is_unspecified() || is_virtual_interface(iface_name) {
+        return None;
+    }
+    let [a, b, c, _] = ip.octets();
+    let lower = iface_name.to_ascii_lowercase();
+    if a == 172 && b == 20 && c == 10 {
+        return Some(UsbLinkInfo {
+            kind: "iPhone USB",
+            iface: iface_name.to_owned(),
+            ip: ip.to_string(),
+            is_routable_tether: true,
+        });
+    }
+    if lower.starts_with("usb")
+        || lower.starts_with("rndis")
+        || lower.starts_with("enx")
+        || lower.contains("iphone")
+        || (a == 192 && b == 168 && c == 42)
+    {
+        return Some(UsbLinkInfo {
+            kind: "Android/USB",
+            iface: iface_name.to_owned(),
+            ip: ip.to_string(),
+            is_routable_tether: !ip.is_link_local(),
+        });
+    }
+    if ip.is_link_local() && lower.starts_with("en") {
+        return Some(UsbLinkInfo {
+            kind: "USB-NCM",
+            iface: iface_name.to_owned(),
+            ip: ip.to_string(),
+            is_routable_tether: false,
+        });
+    }
+    None
+}
+
+/// Detect all active phone USB network links (routable USB tethering sorted first).
+pub fn detect_usb_links() -> Vec<UsbLinkInfo> {
+    let mut links: Vec<UsbLinkInfo> = if_addrs::get_if_addrs()
+        .ok()
+        .map(|ifaces| {
+            ifaces
+                .into_iter()
+                .filter_map(|iface| match iface.ip() {
+                    std::net::IpAddr::V4(v4) => classify_usb_interface(&iface.name, v4),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    links.sort_by(|a, b| {
+        b.is_routable_tether
+            .cmp(&a.is_routable_tether)
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    links.dedup_by(|a, b| a.ip == b.ip);
+    links
+}
+
+/// Human-friendly badge text for the best active USB link (if any).
+pub fn primary_usb_label() -> Option<String> {
+    detect_usb_links().into_iter().next().map(|u| u.display_label())
+}
+
+/// All routable LAN/USB IPv4 addresses ranked according to `LinkMode`:
+/// - `Auto`: routable USB Tethering (`172.20.10.x` / `192.168.42.x` / `usb*`) FIRST,
+///   then OS default-route Wi-Fi/LAN IP, then remaining LAN IPs, then link-local USB-NCM (`169.254.x.x`).
+/// - `UsbOnly`: USB links ONLY (falls back to LAN only if no USB interface is active yet).
+pub fn lan_addresses_for_mode(mode: LinkMode) -> Vec<String> {
+    let usb_links = detect_usb_links();
+    let routable_usb: Vec<String> = usb_links
+        .iter()
+        .filter(|u| u.is_routable_tether)
+        .map(|u| u.ip.clone())
+        .collect();
+    let link_local_usb: Vec<String> = usb_links
+        .iter()
+        .filter(|u| !u.is_routable_tether)
+        .map(|u| u.ip.clone())
+        .collect();
+
+    if mode == LinkMode::UsbOnly {
+        let mut usb_only = Vec::new();
+        for ip in routable_usb.iter().chain(link_local_usb.iter()) {
+            if !usb_only.contains(ip) {
+                usb_only.push(ip.clone());
+            }
+        }
+        if !usb_only.is_empty() {
+            return usb_only;
+        }
+    }
+
     let default_ip = default_route_ipv4();
     let physical_ips: Vec<std::net::IpAddr> = if_addrs::get_if_addrs()
         .ok()
@@ -183,14 +332,31 @@ pub fn lan_addresses() -> Vec<String> {
         ranked.retain(|ip| ip != &primary_str);
         ranked.insert(0, primary_str);
     }
-    if ranked.is_empty() {
+
+    // Build final priority list: routable USB tether -> Wi-Fi/LAN -> USB-NCM link-local.
+    let mut final_ips = Vec::new();
+    for ip in routable_usb
+        .into_iter()
+        .chain(ranked.into_iter())
+        .chain(link_local_usb.into_iter())
+    {
+        if !final_ips.contains(&ip) {
+            final_ips.push(ip);
+        }
+    }
+    if final_ips.is_empty() {
         vec!["127.0.0.1".to_owned()]
     } else {
-        ranked
+        final_ips
     }
 }
 
-/// Primary routable LAN IPv4 address of this machine (usable from iPhone).
+/// All routable LAN/USB IPv4 addresses using default `LinkMode::Auto`.
+pub fn lan_addresses() -> Vec<String> {
+    lan_addresses_for_mode(LinkMode::Auto)
+}
+
+/// Primary routable LAN/USB IPv4 address of this machine (usable from iPhone/Android).
 pub fn lan_address() -> String {
     lan_addresses()
         .into_iter()
@@ -198,7 +364,7 @@ pub fn lan_address() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_owned())
 }
 
-pub fn local_device(config: &HostConfig) -> DeviceInfo {
+pub fn local_device_for_mode(config: &HostConfig, mode: LinkMode) -> DeviceInfo {
     let os = if cfg!(target_os = "macos") {
         HostOs::MacOS
     } else if cfg!(target_os = "linux") {
@@ -213,17 +379,25 @@ pub fn local_device(config: &HostConfig) -> DeviceInfo {
         name: config.host_name.clone(),
         os,
         os_version: std::env::consts::OS.into(),
-        addresses: lan_addresses(),
+        addresses: lan_addresses_for_mode(mode),
         port: config.port,
     }
 }
 
-pub fn default_pairing_bundle(config: &HostConfig) -> PairingBundle {
+pub fn local_device(config: &HostConfig) -> DeviceInfo {
+    local_device_for_mode(config, LinkMode::Auto)
+}
+
+pub fn default_pairing_bundle_for_mode(config: &HostConfig, mode: LinkMode) -> PairingBundle {
     PairingBundle::new(
-        &local_device(config),
+        &local_device_for_mode(config, mode),
         config.pairing_ttl_ms,
         "DTLS-SRTP-LAN".to_owned(),
     )
+}
+
+pub fn default_pairing_bundle(config: &HostConfig) -> PairingBundle {
+    default_pairing_bundle_for_mode(config, LinkMode::Auto)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -305,6 +479,21 @@ pub async fn run_with_viewport(
     bundle: PairingBundle,
     viewport: SharedViewport,
     shutdown_rx: watch::Receiver<bool>,
+    refresh_rx: watch::Receiver<u64>,
+    status_tx: watch::Sender<HostStatus>,
+) -> Result<(), HostError> {
+    let mut controls = HostRuntimeControls::new(config.quality.video_bitrate_kbps, LinkMode::Auto);
+    controls.viewport = viewport;
+    run_with_session_controls(config, bundle, controls, shutdown_rx, refresh_rx, status_tx).await
+}
+
+/// Run the host daemon with full live runtime controls: shared Viewport Zoom,
+/// live Bitrate adjustment (up to 25+ Mbps), and USB Wired / Auto link mode.
+pub async fn run_with_session_controls(
+    config: HostConfig,
+    bundle: PairingBundle,
+    controls: HostRuntimeControls,
+    shutdown_rx: watch::Receiver<bool>,
     mut refresh_rx: watch::Receiver<u64>,
     status_tx: watch::Sender<HostStatus>,
 ) -> Result<(), HostError> {
@@ -316,24 +505,25 @@ pub async fn run_with_viewport(
     config.validate()?;
     println!("{}", bundle.ascii_card(&config.host_name));
 
-    let device = local_device(&config);
-    let udp_addrs: Vec<String> = device
-        .addresses
-        .iter()
-        .map(|ip| format!("{ip}:0"))
-        .collect();
+    let viewport = controls.viewport.clone();
+    let live_bitrate = controls.bitrate_kbps.clone();
+    let link_mode = controls.link_mode;
+
+    let device = local_device_for_mode(&config, link_mode);
     let primary_ip = device
         .addresses
         .first()
         .cloned()
         .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let initial_usb = primary_usb_label();
 
     let mdns = ar_transport::mdns::MdnsDiscovery::new()?;
     mdns.advertise(&device)?;
     println!(
-        "[ar-host] mDNS: {} ({primary_ip}:{})",
+        "[ar-host] mDNS: {} ({primary_ip}:{}, mode={link_mode:?}, usb={:?})",
         ar_transport::mdns::SERVICE_TYPE,
-        config.port
+        config.port,
+        initial_usb
     );
 
     let (state, mut host_rx) = ar_transport::signaling::SignalingState::new(bundle.session.clone());
@@ -341,6 +531,13 @@ pub async fn run_with_viewport(
     println!("[ar-host] signaling: http://{addr}/health | /pair | /pair/qr | ws://{addr}/signal");
 
     let initial_vp = viewport.snapshot();
+    let start_event = if link_mode == LinkMode::UsbOnly && initial_usb.is_none() {
+        format!("USB belum terdeteksi — aktifkan Hotspot USB / Tethering (fallback {primary_ip}:{})", config.port)
+    } else if let Some(usb) = &initial_usb {
+        format!("Ready on {primary_ip}:{} • ⚡ {usb}", config.port)
+    } else {
+        format!("Listening on {primary_ip}:{} — waiting for client", config.port)
+    };
     let _ = status_tx.send(HostStatus {
         running: true,
         client_connected: false,
@@ -348,18 +545,21 @@ pub async fn run_with_viewport(
         lan_ip: primary_ip.clone(),
         port: config.port,
         encoder_mode: EncoderMode::SoftwareFast,
+        bitrate_kbps: live_bitrate.load(Ordering::Acquire),
         zoom: initial_vp.zoom,
         follow_cursor: initial_vp.follow_cursor,
+        link_mode,
+        usb_link: initial_usb.clone(),
         active_pairing: Some(bundle.clone()),
-        last_event: format!("Listening on {primary_ip}:{} — waiting for client", config.port),
+        last_event: start_event,
         ..HostStatus::default()
     });
 
     // Global laptop keyboard shortcuts (`Ctrl +` / `Ctrl -` / `Ctrl 0` / `Ctrl+Alt/Opt+F`).
     let hotkey_task = hotkeys::spawn_hotkey_listener(viewport.clone(), shutdown_rx.clone());
 
-    // Auto-refresh QR & 6-digit PIN whenever expired, already consumed, or
-    // manually requested by the GUI — without revoking active streaming tokens.
+    // Auto-refresh QR & 6-digit PIN whenever expired, already consumed, manually
+    // requested by GUI, OR when a USB cable / tethering interface is hot-plugged!
     let rot_state = state.clone();
     let rot_config = config.clone();
     let rot_status = status_tx.clone();
@@ -368,6 +568,7 @@ pub async fn run_with_viewport(
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut refresh_closed = false;
+        let mut last_usb = initial_usb;
         loop {
             let manual_trigger = tokio::select! {
                 _ = rot_shutdown.changed() => {
@@ -387,14 +588,21 @@ pub async fn run_with_viewport(
                 _ = tick.tick() => false,
             };
 
+            let current_usb = primary_usb_label();
+            let usb_changed = current_usb != last_usb;
+            if usb_changed {
+                last_usb = current_usb.clone();
+                rot_status.send_modify(|s| s.usb_link = current_usb.clone());
+            }
+
             let needs_rotate = {
                 let session = rot_state.pairing.lock().await;
-                manual_trigger || session.used || now_ms() >= session.expires_at_ms()
+                manual_trigger || usb_changed || session.used || now_ms() >= session.expires_at_ms()
             };
             if !needs_rotate {
                 continue;
             }
-            let next_bundle = default_pairing_bundle(&rot_config);
+            let next_bundle = default_pairing_bundle_for_mode(&rot_config, link_mode);
             let next_ip = next_bundle
                 .qr
                 .ips
@@ -408,10 +616,18 @@ pub async fn run_with_viewport(
             }
             println!("[ar-host] refreshed QR/PIN -> {next_pin} ({next_ip})");
             rot_status.send_modify(|s| {
-                s.lan_ip = next_ip;
+                s.lan_ip = next_ip.clone();
+                s.usb_link = current_usb.clone();
                 s.active_pairing = Some(next_bundle);
                 if !s.client_connected {
-                    s.last_event = format!("QR & PIN diperbarui (PIN: {next_pin})");
+                    s.last_event = if usb_changed {
+                        match &current_usb {
+                            Some(u) => format!("⚡ Kabel USB terdeteksi: {u} (QR diperbarui)"),
+                            None => format!("Kabel USB terputus — pakai {next_ip}"),
+                        }
+                    } else {
+                        format!("QR & PIN diperbarui (PIN: {next_pin})")
+                    };
                 }
             });
         }
@@ -433,6 +649,7 @@ pub async fn run_with_viewport(
     let rtc_quality = config.quality.clone();
     let rtc_status = status_tx.clone();
     let rtc_viewport = viewport.clone();
+    let rtc_bitrate = live_bitrate.clone();
     let rtc_task = tokio::spawn(async move {
         while let Some(message) = host_rx.recv().await {
             match message {
@@ -442,7 +659,13 @@ pub async fn run_with_viewport(
                     if let Some(old) = previous {
                         old.close().await;
                     }
-                    match WebRtcPeer::new_with_udp_addrs(udp_addrs.clone()).await {
+                    // Refresh live USB + LAN addresses right on connect so hot-plugged
+                    // USB cables immediately supply direct ICE host candidates!
+                    let live_udp_addrs: Vec<String> = lan_addresses_for_mode(link_mode)
+                        .into_iter()
+                        .map(|ip| format!("{ip}:0"))
+                        .collect();
+                    match WebRtcPeer::new_with_udp_addrs(live_udp_addrs).await {
                         Ok(mut candidate) => {
                             if let Err(error) = candidate.create_channels().await {
                                 eprintln!("[webrtc] data channels: {error}");
@@ -543,6 +766,12 @@ pub async fn run_with_viewport(
                         rtc_muted.store(muted, Ordering::Release);
                         rtc_status.send_modify(|s| s.audio_muted = muted);
                     }
+                    ControlCommand::SetBitrate(kbps) => {
+                        let clamped = kbps.clamp(500, 30_000);
+                        rtc_bitrate.store(clamped, Ordering::Release);
+                        rtc_keyframe.store(true, Ordering::Release);
+                        println!("[bitrate] remote client -> {clamped} kbps");
+                    }
                     ControlCommand::SetViewport {
                         zoom,
                         follow_cursor,
@@ -590,6 +819,7 @@ pub async fn run_with_viewport(
         let media_status = status_tx.clone();
         let media_audio_pkts = audio_packets_sent.clone();
         let media_viewport = viewport.clone();
+        let media_bitrate = live_bitrate.clone();
 
         let (audio_handle_tx, audio_handle_rx) =
             std::sync::mpsc::sync_channel::<Box<dyn AudioReceiver>>(1);
@@ -795,8 +1025,23 @@ pub async fn run_with_viewport(
             let mut last_write_err_log = Instant::now() - Duration::from_secs(10);
 
             let mut last_vp = media_viewport.snapshot();
+            let mut active_bitrate_kbps = quality.video_bitrate_kbps;
             while !*media_shutdown.borrow() {
                 capturer.sync_viewport(&media_viewport);
+                let desired_bitrate = media_bitrate.load(Ordering::Acquire).clamp(500, 30_000);
+                if desired_bitrate != active_bitrate_kbps {
+                    active_bitrate_kbps = desired_bitrate;
+                    encoder.set_bitrate(desired_bitrate);
+                    encoder.request_keyframe();
+                    println!("[media] live bitrate -> {:.1} Mbps", desired_bitrate as f32 / 1000.0);
+                    media_status.send_modify(|s| {
+                        s.bitrate_kbps = desired_bitrate;
+                        s.last_event = format!(
+                            "Bitrate live -> {:.1} Mbps",
+                            desired_bitrate as f32 / 1000.0
+                        );
+                    });
+                }
                 let cur_vp = media_viewport.snapshot();
                 let zoom_changed = (cur_vp.zoom - last_vp.zoom).abs() > 0.005;
                 if zoom_changed || cur_vp.follow_cursor != last_vp.follow_cursor {
@@ -902,7 +1147,7 @@ pub async fn run_with_viewport(
                         capture_fps: cap_fps,
                         encode_fps: enc_fps,
                         encode_time_ms: avg_enc_ms,
-                        bitrate_kbps: quality.video_bitrate_kbps,
+                        bitrate_kbps: active_bitrate_kbps,
                         cpu_percent: est_cpu,
                         rtt_ms: 0,
                         dropped_frames: 0,
@@ -918,6 +1163,7 @@ pub async fn run_with_viewport(
                         s.capture_fps = cap_fps;
                         s.encode_fps = enc_fps;
                         s.encode_time_ms = avg_enc_ms;
+                        s.bitrate_kbps = active_bitrate_kbps;
                         s.audio_packets_per_sec = audio_pps;
                     });
                     let st_broadcast = media_state.clone();
@@ -1005,5 +1251,27 @@ mod tests {
         assert!(is_virtual_interface("docker0"));
         assert!(!is_virtual_interface("en0"));
         assert!(!is_virtual_interface("wlan0"));
+    }
+
+    #[test]
+    fn usb_interface_classifier_recognizes_iphone_android_and_ncm() {
+        use std::net::Ipv4Addr;
+
+        let iphone = classify_usb_interface("en5", Ipv4Addr::new(172, 20, 10, 2))
+            .expect("iPhone USB tethering");
+        assert_eq!(iphone.kind, "iPhone USB");
+        assert!(iphone.is_routable_tether);
+
+        let android = classify_usb_interface("usb0", Ipv4Addr::new(192, 168, 42, 129))
+            .expect("Android USB tethering");
+        assert!(android.is_routable_tether);
+
+        let ncm = classify_usb_interface("en2", Ipv4Addr::new(169, 254, 239, 39))
+            .expect("macOS USB-NCM");
+        assert_eq!(ncm.kind, "USB-NCM");
+        assert!(!ncm.is_routable_tether);
+
+        assert!(classify_usb_interface("en0", Ipv4Addr::new(192, 168, 0, 101)).is_none());
+        assert!(classify_usb_interface("feth2572", Ipv4Addr::new(10, 87, 117, 36)).is_none());
     }
 }

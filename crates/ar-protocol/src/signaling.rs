@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ControlCommand {
     SetQuality(SessionConfig),
+    /// Adjust video encoder bitrate live in kbps (`500..=25000`) without restarting stream.
+    SetBitrate(u32),
     RequestKeyframe,
     MuteAudio(bool),
     SwitchMonitor(u8),
@@ -174,6 +176,14 @@ mod tests {
         assert_eq!(parsed_vp["type"], "viewport_status");
         assert_eq!(parsed_vp["zoom"], 1.5);
         assert_eq!(parsed_vp["follow_cursor"], true);
+
+        let br_cmd = r#"{"type":"control","command":{"set_bitrate":12000}}"#;
+        assert!(matches!(
+            serde_json::from_str::<SignalingMessage>(br_cmd).expect("set_bitrate"),
+            SignalingMessage::Control {
+                command: ControlCommand::SetBitrate(12_000)
+            }
+        ));
 
         let telemetry_json = serde_json::to_string(&SignalingMessage::Telemetry(Telemetry {
             capture_fps: 30.0,
