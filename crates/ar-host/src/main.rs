@@ -57,6 +57,7 @@ async fn main() -> Result<(), HostError> {
         }
         Command::ProbeEncoder => {
             use ar_protocol::EncoderMode;
+            #[cfg(target_os = "macos")]
             let mode = match ar_codec::probe_with_timing(
                 1280,
                 720,
@@ -70,6 +71,11 @@ async fn main() -> Result<(), HostError> {
                     println!("[probe] VT-HW unavailable: {error}");
                     EncoderMode::SoftwareFast
                 }
+            };
+            #[cfg(not(target_os = "macos"))]
+            let mode = {
+                println!("[probe] using cross-platform OpenH264 low-latency encoder");
+                EncoderMode::SoftwareFast
             };
             println!("ENCODER: {}", mode.badge());
         }

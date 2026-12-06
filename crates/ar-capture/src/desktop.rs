@@ -231,10 +231,12 @@ impl VideoCapturer for DesktopCapturer {
             CaptureTarget::FullDisplay(idx) => idx as usize,
             CaptureTarget::Window(_) => 0,
         };
-        let monitor = monitors
-            .into_iter()
-            .nth(index)
-            .ok_or_else(|| CaptureError::DeviceLost(format!("display index {index} not found")))?;
+        if index >= monitors.len() {
+            return Err(CaptureError::DeviceLost(format!(
+                "display index {index} not found"
+            )));
+        }
+        drop(monitors);
 
         self.stop_flag.store(false, Ordering::Release);
         let stop = self.stop_flag.clone();
@@ -250,6 +252,17 @@ impl VideoCapturer for DesktopCapturer {
         ));
 
         self.video_thread = Some(std::thread::spawn(move || {
+            // Re-acquire Monitor inside the worker thread because Win32 HMONITOR
+            // inside `xcap::Monitor` is `!Send`.
+            let Ok(monitors) = xcap::Monitor::all() else {
+                eprintln!("[ar-capture] failed to enumerate monitors on capture thread");
+                return;
+            };
+            let Some(monitor) = monitors.into_iter().nth(index) else {
+                eprintln!("[ar-capture] display index {index} disappeared");
+                return;
+            };
+
             // Prefer continuous channel-based `video_recorder()` (PipeWire on Wayland / DXGI on Windows).
             if let Ok((recorder, rx)) = monitor.video_recorder() {
                 if recorder.start().is_ok() {

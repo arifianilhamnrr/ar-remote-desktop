@@ -54,7 +54,7 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
-Depends: libc6, libasound2 | libasound2t64, libxcb1, libxkbcommon0
+Depends: libc6, libasound2 | libasound2t64, libxcb1, libxkbcommon0, libgbm1, libegl1
 Recommends: pipewire, xdg-desktop-portal
 Maintainer: Arifian Ilham <arifianilhamnur@gmail.com>
 Homepage: https://github.com/arifianilhamnrr/ar-remote-desktop
