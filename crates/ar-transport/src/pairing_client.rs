@@ -10,16 +10,24 @@ use std::time::Duration;
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// POST the 6-digit PIN and the client public key to the host, trying each IP
-/// in the QR payload in order until one responds.
+fn validate_secret(secret: &str) -> Result<&str, TransportError> {
+    let trimmed = secret.trim();
+    if trimmed.len() < 4 || trimmed.len() > 64 {
+        return Err(TransportError::Signaling(
+            "Password / PIN must be 4..=64 characters".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// POST the 6-digit PIN or permanent access password and the client public key
+/// to the host, trying each IP in the QR payload in order until one responds.
 pub fn pair_with_host(
     qr: &QrPayload,
     pin: &str,
     client_pubkey: &str,
 ) -> Result<PairingResult, TransportError> {
-    if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-        return Err(TransportError::Signaling("PIN must be 6 digits".into()));
-    }
+    let secret = validate_secret(pin)?;
     if qr.ips.is_empty() {
         return Err(TransportError::Signaling(
             "QR payload has no host address".into(),
@@ -27,7 +35,7 @@ pub fn pair_with_host(
     }
     let mut last_err = TransportError::Signaling("no reachable host IP".into());
     for ip in &qr.ips {
-        match pair_with_pin_at(ip, qr.port, pin, client_pubkey) {
+        match pair_with_pin_at(ip, qr.port, secret, client_pubkey) {
             Ok(result) => return Ok(result),
             Err(err) => last_err = err,
         }
@@ -35,21 +43,19 @@ pub fn pair_with_host(
     Err(last_err)
 }
 
-/// Pair directly with an IP + port + 6-digit PIN (used for mDNS/Bonjour-discovered
-/// hosts or manual IP entry without scanning a QR code).
+/// Pair directly with an IP + port + 6-digit PIN or permanent password
+/// (used for mDNS/Bonjour-discovered hosts or manual IP entry).
 pub fn pair_with_pin_at(
     ip: &str,
     port: u16,
     pin: &str,
     client_pubkey: &str,
 ) -> Result<PairingResult, TransportError> {
-    if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
-        return Err(TransportError::Signaling("PIN must be 6 digits".into()));
-    }
+    let secret = validate_secret(pin)?;
     let url = format!("http://{ip}:{port}/pair");
     let request = PairingRequest {
         version: PROTOCOL_VERSION,
-        pin: pin.to_owned(),
+        pin: secret.to_owned(),
         client_pubkey: client_pubkey.to_owned(),
         nonce: uuid::Uuid::new_v4().simple().to_string(),
     };

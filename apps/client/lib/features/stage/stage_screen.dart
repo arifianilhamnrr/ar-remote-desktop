@@ -3000,6 +3000,7 @@ class _StageScreenState extends State<StageScreen> {
                     pointerMode: _pointerMode,
                     sensitivity: _pointerSensitivity,
                     dragLocked: _dragLocked,
+                    hostZoom: _hostZoom,
                     trackpadOpen: _trackpadOpen,
                     keyboardOpen: _keyboardOpen,
                     quickKeysOpen: _quickKeysOpen,
@@ -3017,6 +3018,7 @@ class _StageScreenState extends State<StageScreen> {
                     },
                     onCycleSensitivity: _cyclePointerSensitivity,
                     onToggleDragLock: _toggleDragLock,
+                    onAdjustHostZoom: _adjustHostZoomBy,
                     onToggleTrackpad: () => setState(() {
                       _trackpadOpen = !_trackpadOpen;
                       if (_trackpadOpen) {

@@ -1504,6 +1504,7 @@ class RemoteControlDock extends StatelessWidget {
     required this.pointerMode,
     required this.sensitivity,
     required this.dragLocked,
+    required this.hostZoom,
     required this.trackpadOpen,
     required this.keyboardOpen,
     required this.quickKeysOpen,
@@ -1513,6 +1514,7 @@ class RemoteControlDock extends StatelessWidget {
     required this.onTogglePointerMode,
     required this.onCycleSensitivity,
     required this.onToggleDragLock,
+    required this.onAdjustHostZoom,
     required this.onToggleTrackpad,
     required this.onToggleKeyboard,
     required this.onToggleQuickKeys,
@@ -1525,6 +1527,7 @@ class RemoteControlDock extends StatelessWidget {
   final RemotePointerMode pointerMode;
   final double sensitivity;
   final bool dragLocked;
+  final double hostZoom;
   final bool trackpadOpen;
   final bool keyboardOpen;
   final bool quickKeysOpen;
@@ -1534,6 +1537,7 @@ class RemoteControlDock extends StatelessWidget {
   final VoidCallback onTogglePointerMode;
   final VoidCallback onCycleSensitivity;
   final VoidCallback onToggleDragLock;
+  final void Function(double delta) onAdjustHostZoom;
   final VoidCallback onToggleTrackpad;
   final VoidCallback onToggleKeyboard;
   final VoidCallback onToggleQuickKeys;
@@ -1601,6 +1605,28 @@ class RemoteControlDock extends StatelessWidget {
           small: true,
           variant: BrutalVariant.ghost,
           onPressed: () => sink?.sendMouseScroll(0, -60),
+        ),
+        const SizedBox(width: 6),
+        BrutalButton(
+          label: 'ZOOM −',
+          small: true,
+          variant: BrutalVariant.ghost,
+          onPressed: () => onAdjustHostZoom(-0.5),
+        ),
+        const SizedBox(width: 4),
+        BrutalButton(
+          label: '${hostZoom.toStringAsFixed(1)}×',
+          small: true,
+          variant:
+              hostZoom > 1.01 ? BrutalVariant.primary : BrutalVariant.ghost,
+          onPressed: () => onAdjustHostZoom(0),
+        ),
+        const SizedBox(width: 4),
+        BrutalButton(
+          label: 'ZOOM +',
+          small: true,
+          variant: BrutalVariant.primary,
+          onPressed: () => onAdjustHostZoom(0.5),
         ),
       ];
 

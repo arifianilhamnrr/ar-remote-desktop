@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,6 +40,7 @@ class DiscoveryScreen extends StatefulWidget {
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
   List<DeviceDto> _devices = const [];
   final Map<String, String> _pairedTokens = <String, String>{};
+  String _savedPassword = '';
   bool _discovering = false;
   bool _pairing = false;
   String? _bannerError;
@@ -47,9 +48,37 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   void initState() {
     super.initState();
+    _loadSavedPassword();
     if (widget.autoDiscover) {
       _discover();
     }
+  }
+
+  Future<void> _loadSavedPassword() async {
+    try {
+      final dir = await IosSystemBridge.getSupportDirectory();
+      final file = File('${dir.path}/ar_saved_password.txt');
+      if (await file.exists()) {
+        final raw = (await file.readAsString()).trim();
+        if (raw.length >= 4 && mounted) {
+          setState(() => _savedPassword = raw);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistSavedPassword(String secret) async {
+    final trimmed = secret.trim();
+    _savedPassword = trimmed;
+    try {
+      final dir = await IosSystemBridge.getSupportDirectory();
+      final file = File('${dir.path}/ar_saved_password.txt');
+      if (trimmed.isEmpty) {
+        if (await file.exists()) await file.delete();
+      } else {
+        await file.writeAsString(trimmed);
+      }
+    } catch (_) {}
   }
 
   Future<void> _discover() async {
@@ -145,20 +174,25 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     required String ip,
     required int port,
   }) {
-    final pinController = TextEditingController();
+    final pinController = TextEditingController(text: _savedPassword);
     var submitted = false;
+    var obscureSecret = _savedPassword.isNotEmpty;
+    var rememberPassword = true;
 
-    Future<void> submitPin(BuildContext sheetCtx) async {
+    Future<void> submitSecret(BuildContext sheetCtx) async {
       if (submitted) return;
-      final pin = pinController.text.trim();
-      if (pin.length < 6) return;
+      final secret = pinController.text.trim();
+      if (secret.length < 4) return;
       submitted = true;
       Navigator.pop(sheetCtx);
+      if (rememberPassword) {
+        await _persistSavedPassword(secret);
+      }
       await _pairWithPinAndOpen(
         hostName: hostName,
         ip: ip,
         port: port,
-        pin: pin,
+        pin: secret,
       );
     }
 
@@ -166,7 +200,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       context: context,
       child: StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
-          final pinLen = pinController.text.trim().length;
+          final secretLen = pinController.text.trim().length;
           return Padding(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
             child: Column(
@@ -177,7 +211,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   children: [
                     Expanded(
                       child: Text(
-                        'PAIR WITH $hostName',
+                        'CONNECT $hostName',
                         style: Theme.of(context).textTheme.titleLarge,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -192,14 +226,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
                     BrutalBadge(
                         label: '$ip:$port', color: BrutalColors.blue, small: true),
-                    const SizedBox(width: 8),
                     BrutalBadge(
-                      label: '$pinLen/6 DIGIT',
-                      color: pinLen == 6
+                      label: secretLen >= 4 ? 'SIAP CONNECT' : 'MIN 4 KARAKTER',
+                      color: secretLen >= 4
                           ? BrutalColors.mint
                           : BrutalColors.yellow,
                       small: true,
@@ -209,48 +244,75 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 const SizedBox(height: 14),
                 TextField(
                   controller: pinController,
-                  keyboardType: TextInputType.number,
+                  obscureText: obscureSecret,
+                  keyboardType: TextInputType.visiblePassword,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   textInputAction: TextInputAction.done,
                   inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(6),
+                    LengthLimitingTextInputFormatter(64),
                   ],
-                  autofocus: true,
+                  autofocus: _savedPassword.isEmpty,
                   textAlign: TextAlign.center,
                   style: BrutalTokens.mono.copyWith(
-                    fontSize: 26,
-                    letterSpacing: 8,
+                    fontSize: 22,
+                    letterSpacing: 4,
                   ),
                   onChanged: (_) => setSheetState(() {}),
-                  onSubmitted: (_) => submitPin(sheetCtx),
-                  decoration: const InputDecoration(
-                    labelText: '6-DIGIT PIN DI LAPTOP',
-                    hintText: '000000',
+                  onSubmitted: (_) => submitSecret(sheetCtx),
+                  decoration: InputDecoration(
+                    labelText: 'PASSWORD TETAP / PIN 6-DIGIT',
+                    hintText: 'Contoh: 2743426 atau PIN 6 digit',
                     filled: true,
                     fillColor: BrutalColors.white,
-                    border: OutlineInputBorder(
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscureSecret ? Icons.visibility : Icons.visibility_off,
+                        color: BrutalColors.ink,
+                      ),
+                      onPressed: () =>
+                          setSheetState(() => obscureSecret = !obscureSecret),
+                    ),
+                    border: const OutlineInputBorder(
                       borderSide: BorderSide(
                           color: BrutalColors.ink, width: BrutalTokens.stroke),
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    BrutalButton(
+                      label: rememberPassword
+                          ? '✓ INGAT PASSWORD'
+                          : 'INGAT PASSWORD',
+                      small: true,
+                      variant: rememberPassword
+                          ? BrutalVariant.primary
+                          : BrutalVariant.ghost,
+                      onPressed: () => setSheetState(
+                          () => rememberPassword = !rememberPassword),
+                    ),
+                    const Spacer(),
+                    if (pinController.text.isNotEmpty)
+                      BrutalButton(
+                        label: 'HAPUS',
+                        small: true,
+                        variant: BrutalVariant.ghost,
+                        onPressed: () {
+                          pinController.clear();
+                          _persistSavedPassword('');
+                          setSheetState(() {});
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 BrutalButton(
-                  label: 'PAIR & MIRROR →',
+                  label: 'CONNECT & MIRROR →',
                   variant: BrutalVariant.mint,
                   expanded: true,
-                  onPressed: () async {
-                    final pin = pinController.text.trim();
-                    if (pin.isEmpty) return;
-                    submitted = true;
-                    Navigator.pop(sheetCtx);
-                    await _pairWithPinAndOpen(
-                      hostName: hostName,
-                      ip: ip,
-                      port: port,
-                      pin: pin,
-                    );
-                  },
+                  onPressed: () => submitSecret(sheetCtx),
                 ),
               ],
             ),
@@ -263,7 +325,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   void _openManualModal() {
     final ipController = TextEditingController();
     final portController = TextEditingController(text: '7878');
-    final pinController = TextEditingController();
+    final pinController = TextEditingController(text: _savedPassword);
 
     showBrutalSheet<void>(
       context: context,
@@ -330,14 +392,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     flex: 2,
                     child: TextField(
                       controller: pinController,
-                      keyboardType: TextInputType.number,
+                      keyboardType: TextInputType.visiblePassword,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       textInputAction: TextInputAction.done,
                       inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(6),
+                        LengthLimitingTextInputFormatter(64),
                       ],
                       decoration: const InputDecoration(
-                        labelText: '6-DIGIT PIN',
+                        labelText: 'PASSWORD / PIN',
+                        hintText: '2743426 atau PIN',
                         filled: true,
                         fillColor: BrutalColors.white,
                         border: OutlineInputBorder(
@@ -439,7 +503,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           sessionToken: token,
         );
       } else {
-        setState(() => _bannerError = 'PIN ditolak oleh host.');
+        setState(() => _bannerError = 'Password / PIN ditolak oleh host.');
       }
     } catch (error) {
       if (!mounted) return;

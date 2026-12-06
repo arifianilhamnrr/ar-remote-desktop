@@ -166,7 +166,7 @@ void main() {
     expect(find.text('KEYB'), findsOneWidget);
     expect(find.text('KEYS'), findsOneWidget);
 
-    // Test Virtual Mouse clicks & Drag lock
+    // Test Virtual Mouse clicks, Drag lock, and direct Zoom In/Out buttons in dock
     await tester.tap(find.text('L-CLICK'));
     await tester.tap(find.text('R-CLICK'));
     await tester.tap(find.text('DRAG'));
@@ -174,6 +174,17 @@ void main() {
     expect(spy.log, contains('click:left'));
     expect(spy.log, contains('click:right'));
     expect(spy.log, contains('btn:left:down'));
+
+    await tester.ensureVisible(find.text('ZOOM +'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ZOOM +'));
+    await tester.pump();
+    expect(find.text('1.5×'), findsOneWidget);
+    await tester.ensureVisible(find.text('ZOOM −'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ZOOM −'));
+    await tester.pump();
+    expect(find.text('1.0×'), findsOneWidget);
 
     // Open OS Quick Keys and send ESC + COPY
     await tester.tap(find.text('KEYS'));

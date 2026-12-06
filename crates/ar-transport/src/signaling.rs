@@ -40,6 +40,8 @@ pub struct SignalQuery {
 pub struct SignalingState {
     /// Single-use host-side pairing session (QR token + 6-digit PIN).
     pub pairing: Arc<Mutex<PairingSession>>,
+    /// Optional reusable permanent access password (for unattended/broken-screen login).
+    pub permanent_password: Arc<Mutex<Option<String>>>,
     /// Public keys of paired clients (TOFU trust store).
     pub trusted: Arc<Mutex<HashSet<String>>>,
     /// Active session tokens authorized to open `/signal`.
@@ -52,10 +54,21 @@ pub struct SignalingState {
 
 impl SignalingState {
     pub fn new(pairing: PairingSession) -> (Self, mpsc::UnboundedReceiver<SignalingMessage>) {
+        Self::new_with_password(pairing, None)
+    }
+
+    pub fn new_with_password(
+        pairing: PairingSession,
+        permanent_password: Option<String>,
+    ) -> (Self, mpsc::UnboundedReceiver<SignalingMessage>) {
         let (host_tx, host_rx) = mpsc::unbounded_channel();
+        let cleaned = permanent_password
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 4);
         (
             Self {
                 pairing: Arc::new(Mutex::new(pairing)),
+                permanent_password: Arc::new(Mutex::new(cleaned)),
                 trusted: Arc::new(Mutex::new(HashSet::new())),
                 valid_tokens: Arc::new(Mutex::new(HashSet::new())),
                 clients: Arc::new(Mutex::new(HashMap::new())),
@@ -63,6 +76,13 @@ impl SignalingState {
             },
             host_rx,
         )
+    }
+
+    pub async fn set_permanent_password(&self, password: Option<String>) {
+        let cleaned = password
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 4);
+        *self.permanent_password.lock().await = cleaned;
     }
 
     /// Send a signaling message to every connected client.
@@ -133,8 +153,20 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-/// Verify 6-digit PIN, consume the ephemeral session, register the client pubkey
-/// and issue a session token authorized for `/signal?token=...`.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verify either the reusable permanent access password (if enabled on the Host)
+/// OR the single-use 6-digit ephemeral PIN, register the client pubkey, and
+/// issue a session token authorized for `/signal?token=...`.
 pub async fn pair(
     State(state): State<SignalingState>,
     Json(request): Json<PairingRequest>,
@@ -142,9 +174,39 @@ pub async fn pair(
     if request.version != PROTOCOL_VERSION {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let secret = request.pin.trim();
+    if secret.len() < 4 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    // 1. Check permanent unattended-access password first (reusable, never expires).
+    let permanent_match = {
+        let guard = state.permanent_password.lock().await;
+        guard
+            .as_deref()
+            .is_some_and(|pw| !pw.is_empty() && constant_time_eq(secret.as_bytes(), pw.as_bytes()))
+    };
+    if permanent_match {
+        let session_token = new_ephemeral_token();
+        let expires_at_ms = now_ms().saturating_add(86_400_000); // 24 hours
+        state.trusted.lock().await.insert(request.client_pubkey);
+        state
+            .valid_tokens
+            .lock()
+            .await
+            .insert(session_token.clone());
+        return Ok(Json(PairingResult {
+            accepted: true,
+            session_token: Some(session_token),
+            cert_fingerprint: None,
+            expires_at_ms,
+        }));
+    }
+
+    // 2. Fallback to single-use 6-digit ephemeral PIN.
     let mut session = state.pairing.lock().await;
     session
-        .consume(&request.pin, now_ms())
+        .consume(secret, now_ms())
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     let token = session.token.clone();
     let expires_at_ms = session.expires_at_ms();
@@ -334,5 +396,37 @@ mod tests {
             rx.recv().await,
             Some(SignalingMessage::Ping { nonce: 7 })
         ));
+    }
+
+    #[tokio::test]
+    async fn permanent_password_is_reusable_and_preserves_onetime_pin() {
+        let session = PairingSession::new("token-1".into(), "123456".into(), 60_000);
+        let (state, _rx) =
+            SignalingState::new_with_password(session, Some("2743426".into()));
+
+        // Wrong password rejected.
+        assert!(pair(State(state.clone()), Json(request("9999999")))
+            .await
+            .is_err());
+
+        // Permanent password succeeds repeatedly without consuming one-time PIN.
+        let r1 = pair(State(state.clone()), Json(request("2743426")))
+            .await
+            .unwrap();
+        let r2 = pair(State(state.clone()), Json(request("2743426")))
+            .await
+            .unwrap();
+        assert!(r1.accepted && r2.accepted);
+        let t1 = r1.session_token.as_deref().unwrap();
+        let t2 = r2.session_token.as_deref().unwrap();
+        assert_ne!(t1, t2);
+        assert!(state.is_token_valid(t1).await);
+        assert!(state.is_token_valid(t2).await);
+
+        // One-time 6-digit PIN still works once!
+        assert!(pair(State(state.clone()), Json(request("123456")))
+            .await
+            .is_ok());
+        assert!(pair(State(state), Json(request("123456"))).await.is_err());
     }
 }

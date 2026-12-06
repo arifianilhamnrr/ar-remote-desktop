@@ -62,6 +62,11 @@ struct HostApp {
     hotkey_guard: GlobalHotkeyGuard,
     live_bitrate_kbps: Arc<AtomicU32>,
     remote_input_enabled: Arc<AtomicBool>,
+    permanent_password: Arc<std::sync::Mutex<Option<String>>>,
+    password_enabled: bool,
+    password_input: String,
+    password_visible: bool,
+    password_feedback: Option<String>,
     last_usb_poll: Instant,
     res_1080p: bool,
     fps_60: bool,
@@ -72,6 +77,13 @@ struct HostApp {
 impl Default for HostApp {
     fn default() -> Self {
         let initial_bitrate = 4_000;
+        let saved_cfg = HostConfig::load_or_default();
+        let saved_pw = saved_cfg.normalized_password();
+        let password_enabled = saved_pw.is_some();
+        let password_input = saved_pw
+            .clone()
+            .unwrap_or_else(|| ar_host::config::DEFAULT_ACCESS_PASSWORD.to_owned());
+        let permanent_password = Arc::new(std::sync::Mutex::new(saved_pw));
         let viewport = SharedViewport::new();
         let remote_input_enabled = Arc::new(AtomicBool::new(true));
         // Register OS-native global hotkeys on the main AppKit thread so `Ctrl +`,
@@ -94,6 +106,11 @@ impl Default for HostApp {
             hotkey_guard,
             live_bitrate_kbps: Arc::new(AtomicU32::new(initial_bitrate)),
             remote_input_enabled,
+            permanent_password,
+            password_enabled,
+            password_input,
+            password_visible: false,
+            password_feedback: None,
             last_usb_poll: Instant::now(),
             res_1080p: false,
             fps_60: true,
@@ -104,8 +121,48 @@ impl Default for HostApp {
 }
 
 impl HostApp {
+    fn apply_and_save_password(&mut self) {
+        let trimmed = self.password_input.trim().to_owned();
+        if self.password_enabled && trimmed.len() < 4 {
+            self.password_feedback = Some("Minimal 4 karakter untuk password tetap.".to_owned());
+            return;
+        }
+        let next = if self.password_enabled {
+            Some(trimmed.clone())
+        } else {
+            None
+        };
+        if let Ok(mut guard) = self.permanent_password.lock() {
+            *guard = next.clone();
+        }
+        let mut cfg = HostConfig::load_or_default();
+        cfg.access_password = next.clone();
+        match cfg.save_default() {
+            Ok(()) => {
+                self.password_feedback = Some(if next.is_some() {
+                    "Password tetap tersimpan & langsung aktif!".to_owned()
+                } else {
+                    "Password tetap dimatikan (hanya QR / PIN 6-digit).".to_owned()
+                });
+            }
+            Err(err) => {
+                self.password_feedback = Some(format!("Aktif (gagal simpan file: {err})"));
+            }
+        }
+    }
+
     fn start_host(&mut self) {
-        let mut config = HostConfig::default();
+        let mut config = HostConfig::load_or_default();
+        config.access_password = if self.password_enabled {
+            let t = self.password_input.trim();
+            if t.len() >= 4 {
+                Some(t.to_owned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if self.res_1080p {
             config.quality.width = 1920;
             config.quality.height = 1080;
@@ -149,6 +206,7 @@ impl HostApp {
             bitrate_kbps: self.live_bitrate_kbps.clone(),
             link_mode,
             remote_input_enabled: self.remote_input_enabled.clone(),
+            permanent_password: self.permanent_password.clone(),
         };
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
@@ -777,6 +835,86 @@ impl eframe::App for HostApp {
                             )
                             .monospace()
                             .size(9.8)
+                            .color(INK_BLACK),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Permanent Unattended-Access Password Card (default: 2743426)
+                    brutal_card(ui, BG_ALT, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("PASSWORD TETAP (UNATTENDED)")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(INK_BLACK),
+                            );
+                            brutal_badge(
+                                ui,
+                                if self.password_enabled {
+                                    "AKTIF"
+                                } else {
+                                    "NONAKTIF"
+                                },
+                                if self.password_enabled {
+                                    ACCENT_MINT
+                                } else {
+                                    ACCENT_ORANGE
+                                },
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let edit = egui::TextEdit::singleline(&mut self.password_input)
+                                .password(!self.password_visible)
+                                .desired_width(185.0)
+                                .hint_text("Min 4 karakter...");
+                            ui.add(edit);
+                            if brutal_mini_button(
+                                ui,
+                                if self.password_visible { "HIDE" } else { "SHOW" },
+                                egui::Color32::WHITE,
+                            )
+                            .clicked()
+                            {
+                                self.password_visible = !self.password_visible;
+                            }
+                            if brutal_mini_button(ui, "SIMPAN", ACCENT_YELLOW).clicked() {
+                                self.password_enabled = true;
+                                self.apply_and_save_password();
+                            }
+                            if brutal_mini_button(
+                                ui,
+                                if self.password_enabled { "OFF" } else { "ON" },
+                                if self.password_enabled {
+                                    ACCENT_ORANGE
+                                } else {
+                                    ACCENT_MINT
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.password_enabled = !self.password_enabled;
+                                self.apply_and_save_password();
+                            }
+                        });
+                        if let Some(msg) = &self.password_feedback {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .strong()
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(INK_BLACK),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Connect langsung dari HP kapan saja tanpa perlu baca PIN/QR layar laptop (default: 2743426). QR & PIN 6-digit tetap bisa dipakai.",
+                            )
+                            .size(10.0)
                             .color(INK_BLACK),
                         );
                     });

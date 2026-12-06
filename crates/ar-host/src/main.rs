@@ -31,6 +31,9 @@ enum Command {
     Serve {
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Optional override for permanent access password (min 4 chars).
+        #[arg(long)]
+        password: Option<String>,
     },
 }
 
@@ -99,11 +102,14 @@ async fn main() -> Result<(), HostError> {
             transport.disconnect();
             println!("self-test OK (WebRTC/capture backends not exercised)");
         }
-        Command::Serve { config } => {
-            let cfg = match config {
+        Command::Serve { config, password } => {
+            let mut cfg = match config {
                 Some(path) => HostConfig::load(&path)?,
-                None => HostConfig::default(),
+                None => HostConfig::load_or_default(),
             };
+            if let Some(pw) = password {
+                cfg.access_password = if pw.trim().is_empty() { None } else { Some(pw) };
+            }
             ar_host::run(cfg).await?;
         }
     }

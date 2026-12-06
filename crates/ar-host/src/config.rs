@@ -1,7 +1,14 @@
 use crate::HostError;
 use ar_protocol::SessionConfig;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Default permanent unattended-access password (editable/disableable in Host GUI & `host.toml`).
+pub const DEFAULT_ACCESS_PASSWORD: &str = "2743426";
+
+fn default_access_password() -> Option<String> {
+    Some(DEFAULT_ACCESS_PASSWORD.to_owned())
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostConfig {
@@ -11,6 +18,10 @@ pub struct HostConfig {
     pub quality: SessionConfig,
     pub pairing_ttl_ms: u64,
     pub trusted_devices: Vec<String>,
+    /// Reusable permanent password for unattended pairing (e.g. broken laptop screen).
+    /// Set to `None` or empty string to require one-time QR / 6-digit PIN only.
+    #[serde(default = "default_access_password")]
+    pub access_password: Option<String>,
 }
 
 impl Default for HostConfig {
@@ -22,6 +33,7 @@ impl Default for HostConfig {
             quality: SessionConfig::default(),
             pairing_ttl_ms: 300_000,
             trusted_devices: Vec::new(),
+            access_password: default_access_password(),
         }
     }
 }
@@ -49,10 +61,45 @@ impl HostConfig {
 
     pub fn save(&self, path: &Path) -> Result<(), HostError> {
         self.validate()?;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let text = toml::to_string_pretty(self)
             .map_err(|e| HostError::Config(format!("TOML serialization failed: {e}")))?;
         std::fs::write(path, text)?;
         Ok(())
+    }
+
+    /// Standard per-user host configuration file (`~/.config/ar-remote-desktop/host.toml`
+    /// on macOS/Linux, `%APPDATA%/ar-remote-desktop/host.toml` on Windows).
+    pub fn default_config_path() -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        let base = std::env::var_os("APPDATA").map(PathBuf::from);
+        #[cfg(not(target_os = "windows"))]
+        let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"));
+        base.map(|dir| dir.join("ar-remote-desktop").join("host.toml"))
+    }
+
+    pub fn load_or_default() -> Self {
+        Self::default_config_path()
+            .and_then(|p| Self::load(&p).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_default(&self) -> Result<(), HostError> {
+        let Some(path) = Self::default_config_path() else {
+            return Ok(());
+        };
+        self.save(&path)
+    }
+
+    /// Normalized permanent password (`None` when disabled or blank).
+    pub fn normalized_password(&self) -> Option<String> {
+        self.access_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.len() >= 4)
+            .map(str::to_owned)
     }
 
     pub fn trust_device(&mut self, device_id: &str) {

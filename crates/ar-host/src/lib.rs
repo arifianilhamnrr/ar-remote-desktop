@@ -68,6 +68,8 @@ pub struct HostRuntimeControls {
     pub link_mode: LinkMode,
     /// When `false`, all inbound remote mouse/keyboard events are blocked immediately (`F-34`).
     pub remote_input_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Reusable permanent access password updated live from Host GUI (`None` = disabled).
+    pub permanent_password: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl HostRuntimeControls {
@@ -79,6 +81,9 @@ impl HostRuntimeControls {
             )),
             link_mode,
             remote_input_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            permanent_password: Arc::new(std::sync::Mutex::new(
+                HostConfig::load_or_default().normalized_password(),
+            )),
         }
     }
 }
@@ -524,6 +529,12 @@ pub async fn run_with_session_controls(
     let live_bitrate = controls.bitrate_kbps.clone();
     let link_mode = controls.link_mode;
     let remote_input_enabled = controls.remote_input_enabled.clone();
+    let live_password = controls.permanent_password.clone();
+    let initial_password = live_password
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .or_else(|| config.normalized_password());
     let input_dispatcher = Arc::new(RemoteInputDispatcher::new(
         viewport.clone(),
         remote_input_enabled.clone(),
@@ -546,9 +557,15 @@ pub async fn run_with_session_controls(
         initial_usb
     );
 
-    let (state, mut host_rx) = ar_transport::signaling::SignalingState::new(bundle.session.clone());
+    let (state, mut host_rx) = ar_transport::signaling::SignalingState::new_with_password(
+        bundle.session.clone(),
+        initial_password.clone(),
+    );
     let addr = format!("{}:{}", config.bind_addr, config.port);
-    println!("[ar-host] signaling: http://{addr}/health | /pair | /pair/qr | ws://{addr}/signal");
+    println!(
+        "[ar-host] signaling: http://{addr}/health | /pair | /pair/qr | ws://{addr}/signal (permanent_password={})",
+        if initial_password.is_some() { "ENABLED" } else { "OFF" }
+    );
 
     let initial_vp = viewport.snapshot();
     let start_event = if link_mode == LinkMode::UsbOnly && initial_usb.is_none() {
@@ -590,6 +607,7 @@ pub async fn run_with_session_controls(
     let mut rot_shutdown = shutdown_rx.clone();
     let rot_remote_enabled = remote_input_enabled.clone();
     let rot_dispatcher = input_dispatcher.clone();
+    let rot_live_pw = live_password.clone();
     let pairing_rotator = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -597,6 +615,7 @@ pub async fn run_with_session_controls(
         let mut last_usb = initial_usb;
         let mut last_input_enabled = rot_remote_enabled.load(Ordering::Acquire);
         let mut last_input_perm = input_control_permission();
+        let mut last_pw = initial_password;
         loop {
             let manual_trigger = tokio::select! {
                 _ = rot_shutdown.changed() => {
@@ -615,6 +634,12 @@ pub async fn run_with_session_controls(
                 }
                 _ = tick.tick() => false,
             };
+
+            let cur_pw = rot_live_pw.lock().ok().and_then(|g| g.clone());
+            if cur_pw != last_pw {
+                last_pw = cur_pw.clone();
+                rot_state.set_permanent_password(cur_pw).await;
+            }
 
             let cur_input_enabled = rot_remote_enabled.load(Ordering::Acquire);
             let cur_input_perm = input_control_permission();
