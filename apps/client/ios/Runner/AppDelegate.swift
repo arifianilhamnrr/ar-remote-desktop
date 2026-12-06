@@ -16,6 +16,7 @@ import WebKit
   private var activeBonjourBrowser: BonjourHostScanner?
   private let micMeter = MicLevelMonitor()
   private var segmentedCamera: SegmentedCameraController?
+  private let audioQueue = DispatchQueue(label: "ar.remote.audio", qos: .userInitiated)
 
   override func application(
     _ application: UIApplication,
@@ -38,8 +39,12 @@ import WebKit
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "configureReplayKitAudio":
-        let ok = self?.configureReplayKitAudioSession() ?? false
-        result(ok)
+        self?.audioQueue.async {
+          let ok = self?.configureReplayKitAudioSession() ?? false
+          DispatchQueue.main.async {
+            result(ok)
+          }
+        }
       case "setWakelock":
         let enabled = (call.arguments as? Bool) ?? false
         DispatchQueue.main.async {
@@ -47,18 +52,32 @@ import WebKit
         }
         result(true)
       case "getMicGainStatus":
-        let session = AVAudioSession.sharedInstance()
-        result([
-          "settable": session.isInputGainSettable,
-          "gain": Double(session.inputGain),
-        ])
+        self?.audioQueue.async {
+          let session = AVAudioSession.sharedInstance()
+          let payload: [String: Any] = [
+            "settable": session.isInputGainSettable,
+            "gain": Double(session.inputGain),
+          ]
+          DispatchQueue.main.async {
+            result(payload)
+          }
+        }
       case "setMicGain":
         let requested = (call.arguments as? Double) ?? 1.0
-        result(self?.setMicrophoneGain(Float(requested)) ?? ["ok": false, "settable": false])
+        self?.audioQueue.async {
+          let payload = self?.setMicrophoneGain(Float(requested)) ?? ["ok": false, "settable": false]
+          DispatchQueue.main.async {
+            result(payload)
+          }
+        }
       case "startMicMeter":
-        self?.configureReplayKitAudioSession()
-        self?.micMeter.start { ok in
-          result(ok)
+        self?.audioQueue.async {
+          self?.configureReplayKitAudioSession()
+          self?.micMeter.start { ok in
+            DispatchQueue.main.async {
+              result(ok)
+            }
+          }
         }
       case "getMicLevel":
         result(self?.micMeter.snapshot() ?? ["level": 0.0, "db": -60.0, "active": false])
@@ -209,7 +228,9 @@ import WebKit
           let type = AVAudioSession.InterruptionType(rawValue: rawType)
         else { return }
         if type == .ended {
-          self?.configureReplayKitAudioSession()
+          self?.audioQueue.async {
+            self?.configureReplayKitAudioSession()
+          }
         }
       }
     }
@@ -227,7 +248,9 @@ import WebKit
         // Recover seamlessly when Bluetooth/TWS disconnects, plugs in, or ReplayKit overrides category.
         switch reason {
         case .oldDeviceUnavailable, .newDeviceAvailable, .categoryChange:
-          self?.configureReplayKitAudioSession()
+          self?.audioQueue.async {
+            self?.configureReplayKitAudioSession()
+          }
         default:
           break
         }
@@ -239,7 +262,9 @@ import WebKit
         object: session,
         queue: .main
       ) { [weak self] _ in
-        self?.configureReplayKitAudioSession()
+        self?.audioQueue.async {
+          self?.configureReplayKitAudioSession()
+        }
       }
     }
   }

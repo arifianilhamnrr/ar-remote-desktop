@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'brutal_tokens.dart';
@@ -77,17 +79,42 @@ class BrutalButton extends StatefulWidget {
 
 class _BrutalButtonState extends State<BrutalButton> {
   bool _pressed = false;
+  Timer? _pressDelay;
 
-  void _setPressed(bool value) {
-    if (_pressed != value) setState(() => _pressed = value);
+  void _handleTapDown(TapDownDetails _) {
+    // Delay visual highlight slightly so touch-to-scroll inside horizontal docks
+    // and bottom sheets cancels cleanly with ZERO setState / repaint overhead.
+    _pressDelay?.cancel();
+    _pressDelay = Timer(const Duration(milliseconds: 55), () {
+      if (mounted && !_pressed) setState(() => _pressed = true);
+    });
+  }
+
+  void _clearPressed() {
+    _pressDelay?.cancel();
+    _pressDelay = null;
+    if (_pressed && mounted) setState(() => _pressed = false);
+  }
+
+  @override
+  void dispose() {
+    _pressDelay?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final bg = widget.dark ? widget.variant.darkColor : widget.variant.color;
+    final baseBg = widget.dark ? widget.variant.darkColor : widget.variant.color;
     final fg =
         widget.dark ? widget.variant.darkForeground : widget.variant.foreground;
     final isGhost = widget.variant == BrutalVariant.ghost;
+    final bg = _pressed
+        ? Color.lerp(
+            baseBg,
+            widget.dark ? BrutalColors.white : BrutalColors.ink,
+            isGhost ? 0.14 : 0.22,
+          )!
+        : baseBg;
     final borderColor = isGhost
         ? (widget.dark ? BrutalColors.stageBorder : BrutalColors.borderStrong)
         : bg;
@@ -115,25 +142,22 @@ class _BrutalButtonState extends State<BrutalButton> {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => _setPressed(true),
-      onTapUp: (_) => _setPressed(false),
-      onTapCancel: () => _setPressed(false),
+      onTapDown: _handleTapDown,
+      onTapUp: (_) => _clearPressed(),
+      onTapCancel: _clearPressed,
       onTap: widget.onPressed,
-      child: Opacity(
-        opacity: _pressed ? 0.72 : 1.0,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: bg,
-            border: Border.all(color: borderColor, width: BrutalTokens.thin),
-            borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: bg,
+          border: Border.all(color: borderColor, width: BrutalTokens.thin),
+          borderRadius: const BorderRadius.all(BrutalTokens.radiusCard),
+        ),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.small ? (hasLabel ? 10 : 9) : 14,
+            vertical: widget.small ? 7 : 11,
           ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.small ? (hasLabel ? 10 : 9) : 14,
-              vertical: widget.small ? 7 : 11,
-            ),
-            child: content,
-          ),
+          child: content,
         ),
       ),
     );
@@ -216,6 +240,7 @@ Future<T?> showBrutalSheet<T>({
   return showModalBottomSheet<T>(
     context: context,
     backgroundColor: BrutalColors.paper,
+    elevation: 0,
     isScrollControlled: true,
     barrierColor: scrim ? Colors.black45 : Colors.transparent,
     shape: const RoundedRectangleBorder(
@@ -228,7 +253,14 @@ Future<T?> showBrutalSheet<T>({
       Widget content = SafeArea(
         top: false,
         bottom: bottomInset == 0,
-        child: SingleChildScrollView(child: child),
+        child: RepaintBoundary(
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            child: child,
+          ),
+        ),
       );
       if (maxHeightFraction != null) {
         content = ConstrainedBox(
@@ -294,59 +326,61 @@ class BrutalSlider extends StatelessWidget {
               ],
             ),
           ),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const thumb = 22.0;
-            final max =
-                (constraints.maxWidth - thumb).clamp(1.0, double.infinity);
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onHorizontalDragUpdate: (details) {
-                final next = (details.localPosition.dx - thumb / 2) / max;
-                onChanged(next.clamp(0.0, 1.0));
-              },
-              onTapDown: (details) {
-                final next = (details.localPosition.dx - thumb / 2) / max;
-                onChanged(next.clamp(0.0, 1.0));
-              },
-              child: SizedBox(
-                height: thumb + 10,
-                child: Stack(
-                  alignment: Alignment.centerLeft,
-                  children: [
-                    Container(
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: BrutalColors.borderSubtle,
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                    Container(
-                      height: 6,
-                      width: (clamped * max + thumb / 2)
-                          .clamp(0.0, constraints.maxWidth),
-                      decoration: BoxDecoration(
-                        color: color,
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                    Positioned(
-                      left: clamped * max,
-                      child: Container(
-                        width: thumb,
-                        height: thumb,
+        RepaintBoundary(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const thumb = 22.0;
+              final max =
+                  (constraints.maxWidth - thumb).clamp(1.0, double.infinity);
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragUpdate: (details) {
+                  final next = (details.localPosition.dx - thumb / 2) / max;
+                  onChanged(next.clamp(0.0, 1.0));
+                },
+                onTapUp: (details) {
+                  final next = (details.localPosition.dx - thumb / 2) / max;
+                  onChanged(next.clamp(0.0, 1.0));
+                },
+                child: SizedBox(
+                  height: thumb + 10,
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
+                      Container(
+                        height: 6,
                         decoration: BoxDecoration(
-                          color: BrutalColors.white,
-                          border: Border.all(color: color, width: 2.5),
-                          borderRadius: BorderRadius.circular(6),
+                          color: BrutalColors.borderSubtle,
+                          borderRadius: BorderRadius.circular(3),
                         ),
                       ),
-                    ),
-                  ],
+                      Container(
+                        height: 6,
+                        width: (clamped * max + thumb / 2)
+                            .clamp(0.0, constraints.maxWidth),
+                        decoration: BoxDecoration(
+                          color: color,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                      Positioned(
+                        left: clamped * max,
+                        child: Container(
+                          width: thumb,
+                          height: thumb,
+                          decoration: BoxDecoration(
+                            color: BrutalColors.white,
+                            border: Border.all(color: color, width: 2.5),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ],
     );

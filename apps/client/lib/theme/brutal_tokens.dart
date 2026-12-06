@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 /// Refined precision design tokens — flat surfaces, disciplined color budget,
@@ -55,6 +57,20 @@ class BrutalTokens {
   static const bodyFont = 'Space Grotesk';
   static const monoFont = 'JetBrains Mono';
 
+  /// On iOS, use native static system typography (`.SF Pro` / `Menlo`) to avoid
+  /// Impeller variable-font (`fvar`/`gvar`) glyph-atlas thrashing during scroll.
+  static bool get _useNativeIosTypography =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  static String? get resolvedBodyFont =>
+      _useNativeIosTypography ? null : bodyFont;
+
+  static String get resolvedMonoFont =>
+      _useNativeIosTypography ? 'Menlo' : monoFont;
+
+  static String get typographyLabel =>
+      _useNativeIosTypography ? 'SF Pro / Menlo' : '$bodyFont / $monoFont';
+
   /// Flat zero-blur elevation token kept for API/test compatibility.
   static List<BoxShadow> get elevated => const [
         BoxShadow(
@@ -74,22 +90,28 @@ class BrutalTokens {
         ),
       ];
 
-  static TextStyle get mono => const TextStyle(
-        fontFamily: monoFont,
+  static TextStyle get mono => TextStyle(
+        fontFamily: resolvedMonoFont,
         fontWeight: FontWeight.w600,
-        fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
       );
 
-  static TextStyle get display => const TextStyle(
-        fontFamily: bodyFont,
+  static TextStyle get display => TextStyle(
+        fontFamily: resolvedBodyFont,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.2,
       );
 }
 
 class BrutalTheme {
-  static ThemeData get light {
-    const bodyFont = BrutalTokens.bodyFont;
+  static final ThemeData _lightIos = _buildLight(bodyFont: null);
+  static final ThemeData _lightDefault =
+      _buildLight(bodyFont: BrutalTokens.bodyFont);
+
+  static ThemeData get light =>
+      BrutalTokens._useNativeIosTypography ? _lightIos : _lightDefault;
+
+  static ThemeData _buildLight({required String? bodyFont}) {
     return ThemeData(
       useMaterial3: true,
       scaffoldBackgroundColor: BrutalColors.paper,
@@ -101,7 +123,7 @@ class BrutalTheme {
         error: BrutalColors.danger,
       ),
       fontFamily: bodyFont,
-      textTheme: const TextTheme(
+      textTheme: TextTheme(
         displayLarge: TextStyle(
           fontFamily: bodyFont,
           fontSize: 32,

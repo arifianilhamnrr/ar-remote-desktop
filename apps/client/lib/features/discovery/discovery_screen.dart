@@ -721,8 +721,6 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final fallbackTelemetry = widget.loopback ?? RustBridge.loopbackSelfTest();
-
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
@@ -777,8 +775,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           child: Divider(height: 1),
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      body: RepaintBoundary(
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -948,13 +950,18 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               small: true,
               expanded: true,
               variant: BrutalVariant.ghost,
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => StageScreen(telemetry: fallbackTelemetry),
-                ),
-              ),
+              onPressed: () {
+                final fallbackTelemetry =
+                    widget.loopback ?? RustBridge.loopbackSelfTest();
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => StageScreen(telemetry: fallbackTelemetry),
+                  ),
+                );
+              },
             ),
           ],
+        ),
         ),
       ),
     );

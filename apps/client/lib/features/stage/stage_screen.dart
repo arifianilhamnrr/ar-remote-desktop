@@ -76,6 +76,8 @@ class _StageScreenState extends State<StageScreen> {
   String _hostOs = 'macos';
   Timer? _pulseTimer;
   Timer? _pinchHudTimer;
+  Timer? _persistDebounce;
+  bool _persistDirty = false;
   DateTime? _ignoreRemoteZoomUntil;
   late final ValueNotifier<TelemetryDto?> _telemetryNotifier;
   late final ValueNotifier<String> _statusNotifier;
@@ -167,9 +169,17 @@ class _StageScreenState extends State<StageScreen> {
   }
 
   Future<void> _initAudioAndPresets() async {
-    final audioOk = await IosSystemBridge.configureReplayKitAudio();
-    final micStatus = await IosSystemBridge.getMicGainStatus();
-    final library = await _presetStore.load();
+    // Only touch iOS AVAudioSession when connecting to a live host so offline
+    // Studio Preview opens instantly without blocking audio routing.
+    final audioFuture = _hasHost
+        ? IosSystemBridge.configureReplayKitAudio()
+        : Future<bool>.value(false);
+    final libraryFuture = _presetStore.load();
+    final audioOk = await audioFuture;
+    final micStatus = _hasHost
+        ? await IosSystemBridge.getMicGainStatus()
+        : const MicGainStatus(settable: false, gain: 0.85);
+    final library = await libraryFuture;
     if (!mounted) return;
     setState(() {
       _replayKitReady = audioOk;
@@ -180,7 +190,7 @@ class _StageScreenState extends State<StageScreen> {
         _applyPresetStateOnly(library.lastUsed!);
       }
     });
-    if (_micGainSettable) {
+    if (_hasHost && _micGainSettable) {
       await IosSystemBridge.setMicGain(_micGain);
     }
     _applyOrientationLock();
@@ -320,9 +330,28 @@ class _StageScreenState extends State<StageScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _persistLibrary() async {
+  Future<void> _writePresetLibraryNow() async {
+    _persistDirty = false;
     final last = _captureCurrentPreset(id: 'last-session', name: 'LAST SESSION');
     await _presetStore.save(StudioPresetLibrary(presets: _presets, lastUsed: last));
+  }
+
+  /// Debounced preset persistence so dragging sliders never hammers flash I/O
+  /// on every 60Hz frame. Pass `immediate: true` for explicit preset save/delete.
+  Future<void> _persistLibrary({bool immediate = false}) async {
+    _persistDebounce?.cancel();
+    if (immediate) {
+      _persistDebounce = null;
+      await _writePresetLibraryNow();
+      return;
+    }
+    _persistDirty = true;
+    _persistDebounce = Timer(const Duration(milliseconds: 400), () {
+      _persistDebounce = null;
+      if (mounted && _persistDirty) {
+        _writePresetLibraryNow();
+      }
+    });
   }
 
   Future<void> _connect() async {
@@ -407,6 +436,10 @@ class _StageScreenState extends State<StageScreen> {
   void dispose() {
     _pulseTimer?.cancel();
     _pinchHudTimer?.cancel();
+    _persistDebounce?.cancel();
+    if (_persistDirty) {
+      _writePresetLibraryNow();
+    }
     if (_dragLocked) {
       _activeInputSink?.sendMouseButton('left', down: false);
     }
@@ -1840,7 +1873,9 @@ class _StageScreenState extends State<StageScreen> {
 
   void _openAudio() {
     var sheetOpen = true;
-    var micSample = const MicLevelSample(level: 0.0, db: -60.0, active: false);
+    final micSampleNotifier = ValueNotifier<MicLevelSample>(
+      const MicLevelSample(level: 0.0, db: -60.0, active: false),
+    );
     Timer? meterTimer;
     void Function(VoidCallback)? sheetSetState;
 
@@ -1857,22 +1892,18 @@ class _StageScreenState extends State<StageScreen> {
           if (status.settable) _micGain = status.gain;
         });
       }
-      sheetSetState?.call(() {
-        if (!started) {
-          micSample =
-              const MicLevelSample(level: 0.0, db: -60.0, active: false);
-        }
-      });
-      if (started) {
+      if (!started) {
+        micSampleNotifier.value =
+            const MicLevelSample(level: 0.0, db: -60.0, active: false);
+      } else {
         meterTimer?.cancel();
         meterTimer =
             Timer.periodic(const Duration(milliseconds: 60), (_) async {
           if (!sheetOpen) return;
           final sample = await IosSystemBridge.getMicLevel();
           if (!sheetOpen) return;
-          sheetSetState?.call(() {
-            micSample = sample;
-          });
+          // Isolated ValueNotifier update: zero full-sheet rebuilds during scroll!
+          micSampleNotifier.value = sample;
         });
       }
     });
@@ -1917,10 +1948,13 @@ class _StageScreenState extends State<StageScreen> {
                   },
                 ),
                 const SizedBox(height: 20),
-                BrutalLevelMeter(
-                  level: micSample.level,
-                  db: micSample.db,
-                  active: micSample.active,
+                ValueListenableBuilder<MicLevelSample>(
+                  valueListenable: micSampleNotifier,
+                  builder: (_, sample, _) => BrutalLevelMeter(
+                    level: sample.level,
+                    db: sample.db,
+                    active: sample.active,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 BrutalSlider(
@@ -1992,6 +2026,7 @@ class _StageScreenState extends State<StageScreen> {
       sheetSetState = null;
       meterTimer?.cancel();
       meterTimer = null;
+      micSampleNotifier.dispose();
       IosSystemBridge.stopMicMeter();
     });
   }
@@ -2933,6 +2968,9 @@ class _StageScreenState extends State<StageScreen> {
                       Expanded(
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
                           child: ValueListenableBuilder<String>(
                             valueListenable: _statusNotifier,
                             builder: (_, statusText, _) {
@@ -3180,10 +3218,14 @@ class _StageScreenState extends State<StageScreen> {
                   onChanged: _setRemoteMode,
                 ),
                 const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
+                RepaintBoundary(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    child: Row(
+                      children: [
                       BrutalButton(
                         label: 'Screen',
                         icon: Icons.aspect_ratio_outlined,
@@ -3279,6 +3321,7 @@ class _StageScreenState extends State<StageScreen> {
                       ),
                     ],
                   ),
+                ),
                 ),
               ],
             ),

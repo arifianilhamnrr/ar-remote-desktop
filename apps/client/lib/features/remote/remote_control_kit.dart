@@ -1212,6 +1212,9 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
           const SizedBox(height: 6),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
             child: Row(
               children: [
                 BrutalButton(
@@ -1343,6 +1346,9 @@ class RemoteQuickKeysDrawer extends StatelessWidget {
           maxHeight: MediaQuery.sizeOf(context).height * 0.44,
         ),
         child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1381,6 +1387,9 @@ class RemoteQuickKeysDrawer extends StatelessWidget {
               const SizedBox(height: 8),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
                 child: Row(
                   children: [
                     for (final item in const <(IconData, String)>[
@@ -1587,7 +1596,7 @@ class RemoteControlDock extends StatelessWidget {
         ),
       ];
 
-  List<Widget> _toolButtons() {
+  List<Widget> _toolButtons({bool includeLock = true}) {
     final sensLabel = '${sensitivity.toStringAsFixed(1)}x';
     return <Widget>[
       BrutalButton(
@@ -1644,15 +1653,17 @@ class RemoteControlDock extends StatelessWidget {
         variant: BrutalVariant.ghost,
         onPressed: onCycleSensitivity,
       ),
-      const SizedBox(width: 5),
-      BrutalButton(
-        label: 'Lock',
-        icon: Icons.lock_outline,
-        small: true,
-        dark: true,
-        variant: BrutalVariant.danger,
-        onPressed: onExitRemoteMode,
-      ),
+      if (includeLock) ...[
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: 'Lock',
+          icon: Icons.lock_outline,
+          small: true,
+          dark: true,
+          variant: BrutalVariant.danger,
+          onPressed: onExitRemoteMode,
+        ),
+      ],
     ];
   }
 
@@ -1727,30 +1738,77 @@ class RemoteControlDock extends StatelessWidget {
             ),
           ],
           if (isCompactLandscape)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  ..._mouseAndZoomButtons(),
-                  Container(
-                    width: 1,
-                    height: 20,
-                    margin: const EdgeInsets.symmetric(horizontal: 7),
-                    color: BrutalColors.stageBorder,
+            Row(
+              children: [
+                // Pinned 1-tap return to Stream Lock — never scrolled off-screen!
+                BrutalButton(
+                  label: 'Lock',
+                  icon: Icons.lock_outline,
+                  small: true,
+                  dark: true,
+                  variant: BrutalVariant.danger,
+                  onPressed: onExitRemoteMode,
+                ),
+                Container(
+                  width: 1,
+                  height: 20,
+                  margin: const EdgeInsets.symmetric(horizontal: 6),
+                  color: BrutalColors.stageBorder,
+                ),
+                Expanded(
+                  child: RepaintBoundary(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          ..._mouseAndZoomButtons(),
+                          Container(
+                            width: 1,
+                            height: 20,
+                            margin: const EdgeInsets.symmetric(horizontal: 7),
+                            color: BrutalColors.stageBorder,
+                          ),
+                          ..._toolButtons(includeLock: false),
+                        ],
+                      ),
+                    ),
                   ),
-                  ..._toolButtons(),
-                ],
-              ),
+                ),
+              ],
             )
           else ...[
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(children: _mouseAndZoomButtons()),
+            // Keep the exact same STREAM LOCK / REMOTE MODE switcher in the exact same spot
+            BrutalToggle(
+              value: true,
+              offLabel: 'STREAM LOCK',
+              onLabel: 'REMOTE MODE',
+              dark: true,
+              onChanged: (remote) {
+                if (!remote) onExitRemoteMode();
+              },
             ),
             const SizedBox(height: 6),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(children: _toolButtons()),
+            RepaintBoundary(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                child: Row(children: _mouseAndZoomButtons()),
+              ),
+            ),
+            const SizedBox(height: 6),
+            RepaintBoundary(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                child: Row(children: _toolButtons()),
+              ),
             ),
           ],
         ],

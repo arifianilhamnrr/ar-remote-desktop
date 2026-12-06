@@ -248,12 +248,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('L-CLICK'), findsOneWidget);
 
-    // Exit REMOTE MODE via LOCK -> automatically releases held DRAG button!
+    // Exit REMOTE MODE directly via the STREAM LOCK toggle (1 tap, no Back needed!)
+    // -> automatically releases held DRAG button!
+    await tester.tap(find.text('STREAM LOCK'));
+    await tester.pumpAndSettle();
+    expect(spy.log.last, 'btn:left:up');
+    expect(find.text('STREAM LOCK'), findsOneWidget);
+    expect(find.text('L-CLICK'), findsNothing);
+
+    // Re-enter REMOTE MODE and confirm LOCK button also exits cleanly
+    await tester.tap(find.text('REMOTE MODE'));
+    await tester.pumpAndSettle();
+    expect(find.text('L-CLICK'), findsOneWidget);
     await tester.ensureVisible(find.text('LOCK'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('LOCK'));
     await tester.pumpAndSettle();
-    expect(spy.log.last, 'btn:left:up');
+    expect(find.text('L-CLICK'), findsNothing);
     expect(find.text('STREAM LOCK'), findsOneWidget);
   });
 }
