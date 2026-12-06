@@ -7,6 +7,7 @@
 //! provides an instant Kill-Switch stop button.
 
 use ar_host::config::HostConfig;
+use ar_host::hotkeys::{install_global_hotkeys, GlobalHotkeyGuard};
 use ar_host::{
     default_pairing_bundle_for_mode, primary_usb_label, request_screen_capture_permission,
     screen_capture_permission, HostRuntimeControls, HostStatus, LinkMode, PairingBundle,
@@ -57,6 +58,7 @@ struct HostApp {
     status_rx: Option<watch::Receiver<HostStatus>>,
     last_status: HostStatus,
     viewport: SharedViewport,
+    hotkey_guard: GlobalHotkeyGuard,
     live_bitrate_kbps: Arc<AtomicU32>,
     last_usb_poll: Instant,
     res_1080p: bool,
@@ -68,6 +70,10 @@ struct HostApp {
 impl Default for HostApp {
     fn default() -> Self {
         let initial_bitrate = 4_000;
+        let viewport = SharedViewport::new();
+        // Register OS-native global hotkeys on the main AppKit thread so `Ctrl +`,
+        // `Ctrl -`, `Ctrl 0`, and `Ctrl+Opt+F` work even when minimized to Dock!
+        let hotkey_guard = install_global_hotkeys(viewport.clone());
         Self {
             running: false,
             bundle: None,
@@ -77,7 +83,8 @@ impl Default for HostApp {
             refresh_seq: 0,
             status_rx: None,
             last_status: HostStatus::default(),
-            viewport: SharedViewport::new(),
+            viewport,
+            hotkey_guard,
             live_bitrate_kbps: Arc::new(AtomicU32::new(initial_bitrate)),
             last_usb_poll: Instant::now(),
             res_1080p: false,
@@ -310,10 +317,11 @@ impl eframe::App for HostApp {
         }
         ctx.request_repaint_after(Duration::from_millis(150));
 
-        // In-window keyboard shortcuts (always active on Linux, and when host is idle on macOS/Windows;
-        // while running on macOS/Windows the global hotkey listener handles these across all apps).
-        let use_egui_shortcuts =
-            !self.running || !cfg!(any(target_os = "macos", target_os = "windows"));
+        // In-window egui shortcuts serve as fallback on Linux or when native
+        // system-wide hotkeys are unavailable; skip when OS global hotkeys are
+        // already registered to prevent double-stepping zoom.
+        let use_egui_shortcuts = !self.hotkey_guard.is_active()
+            && (!self.running || !cfg!(target_os = "windows"));
         if use_egui_shortcuts {
             ctx.input(|i| {
                 let ctrl = i.modifiers.ctrl && !i.modifiers.mac_cmd;
@@ -638,9 +646,11 @@ impl eframe::App for HostApp {
                         });
                         ui.add_space(6.0);
                         ui.label(
-                            egui::RichText::new(
-                                "Shortcut laptop: Ctrl + (Zoom In) • Ctrl - (Zoom Out) • Ctrl 0 (Reset) • Ctrl+Opt/Alt+F (Follow)",
-                            )
+                            egui::RichText::new(if self.hotkey_guard.is_active() || cfg!(target_os = "windows") {
+                                "Shortcut Global (aktif meski di-minimize): Ctrl + (Zoom In) • Ctrl - (Zoom Out) • Ctrl 0 (Reset) • Ctrl+Opt/Alt+F (Follow)"
+                            } else {
+                                "Shortcut laptop: Ctrl + (Zoom In) • Ctrl - (Zoom Out) • Ctrl 0 (Reset) • Ctrl+Opt/Alt+F (Follow)"
+                            })
                             .monospace()
                             .size(10.0)
                             .color(INK_BLACK),
