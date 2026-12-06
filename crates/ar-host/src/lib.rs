@@ -868,8 +868,13 @@ pub async fn run_with_session_controls(
                         zoom,
                         follow_cursor,
                     } => {
+                        let prev = rtc_viewport.snapshot();
                         let next = rtc_viewport.set(zoom, follow_cursor);
-                        rtc_keyframe.store(true, Ordering::Release);
+                        // Avoid forcing heavy IDR keyframes on every tiny continuous
+                        // pinch-zoom increment; still force IDR on large steps or 1.0x reset.
+                        if (next.zoom - prev.zoom).abs() >= 0.35 || next.zoom <= 1.01 {
+                            rtc_keyframe.store(true, Ordering::Release);
+                        }
                         println!(
                             "[viewport] remote client -> zoom {:.2}x (follow_cursor={})",
                             next.zoom, next.follow_cursor
@@ -1147,10 +1152,11 @@ pub async fn run_with_session_controls(
                     });
                 }
                 let cur_vp = media_viewport.snapshot();
-                let zoom_changed = (cur_vp.zoom - last_vp.zoom).abs() > 0.005;
+                let zoom_delta = (cur_vp.zoom - last_vp.zoom).abs();
+                let zoom_changed = zoom_delta > 0.005;
                 if zoom_changed || cur_vp.follow_cursor != last_vp.follow_cursor {
                     last_vp = cur_vp;
-                    if zoom_changed {
+                    if zoom_delta >= 0.35 || (zoom_changed && cur_vp.zoom <= 1.01) {
                         media_kf.store(true, Ordering::Release);
                     }
                     media_status.send_modify(|s| {

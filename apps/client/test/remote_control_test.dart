@@ -112,6 +112,24 @@ void main() {
     expect(asciiCharToHidKeycode(' '), 0x2C);
   });
 
+  test('computeLiveTextDiff handles typing, backspace, autocorrect, and emojis', () {
+    final add = computeLiveTextDiff(' hal', ' halo');
+    expect(add.backspaces, 0);
+    expect(add.inserted, 'o');
+
+    final del = computeLiveTextDiff(' halo', ' hal');
+    expect(del.backspaces, 1);
+    expect(del.inserted, '');
+
+    final autocorrect = computeLiveTextDiff(' teh', ' the');
+    expect(autocorrect.backspaces, 2);
+    expect(autocorrect.inserted, 'he');
+
+    final emoji = computeLiveTextDiff(' ok😀', ' ok');
+    expect(emoji.backspaces, 1);
+    expect(emoji.inserted, '');
+  });
+
   testWidgets('StageScreen remote mode dispatches virtual mouse, trackpad, keyboard, and quick keys',
       (tester) async {
     final spy = _SpyInputSink();
@@ -171,18 +189,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('VIRTUAL TRACKPAD & MOUSE'), findsOneWidget);
 
-    // Open Virtual Keyboard and verify text + Backspace
+    // Open Virtual Keyboard and verify LIVE diff typing + DRAFT mode + Backspace
     await tester.tap(find.text('KEYB'));
     await tester.pumpAndSettle();
+    expect(find.text('LIVE'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), ' hi');
+    await tester.pump();
+    expect(spy.log, contains('text:hi'));
     await tester.tap(find.text('⌫'));
     await tester.tap(find.text('↵'));
     await tester.pump();
     expect(spy.log, contains('shortcut:backspace'));
     expect(spy.log, contains('shortcut:enter'));
+
+    // Switch keyboard to DRAFT mode and send batch text
+    await tester.tap(find.text('LIVE'));
+    await tester.pumpAndSettle();
+    expect(find.text('DRAFT'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'tes draft');
+    await tester.tap(find.text('KIRIM'));
+    await tester.pump();
+    expect(spy.log, contains('text:tes draft'));
     await tester.tap(find.text('✕'));
     await tester.pumpAndSettle();
 
+    // Test Remote Clean Mode button hides dock, and top-right long-press restores it
+    await tester.tap(find.text('CLEAN'));
+    await tester.pumpAndSettle();
+    expect(find.text('L-CLICK'), findsNothing);
+    // Test 2-finger pinch-to-zoom still works in Remote Clean Mode!
+    final g1 = await tester.startGesture(const Offset(180, 260), pointer: 20);
+    final g2 = await tester.startGesture(const Offset(240, 260), pointer: 21);
+    await tester.pump();
+    await g1.moveBy(const Offset(-70, 0));
+    await g2.moveBy(const Offset(70, 0));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.textContaining('ZOOM'), findsOneWidget);
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle(const Duration(milliseconds: 700));
+
+    // Exit Clean Mode via hidden top-right corner long-press
+    final exitZone = find.bySemanticsLabel(
+      'Double tap or long press to exit clean feed mode',
+    );
+    await tester.longPress(exitZone);
+    await tester.pumpAndSettle();
+    expect(find.text('L-CLICK'), findsOneWidget);
+
     // Exit REMOTE MODE via LOCK -> automatically releases held DRAG button!
+    await tester.ensureVisible(find.text('LOCK'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('LOCK'));
     await tester.pumpAndSettle();
     expect(spy.log.last, 'btn:left:up');

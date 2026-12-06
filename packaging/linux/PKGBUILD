@@ -1,7 +1,7 @@
 # Maintainer: Arifian Ilham <arifianilhamnur@gmail.com>
 # Arch Linux / CachyOS (Hyprland Wayland & X11) PKGBUILD for AR Remote Desktop Host
 pkgname=ar-remote-host
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Ultra-low latency Rust local screen mirroring & remote desktop host with Neobrutalism GUI"
 arch=('x86_64' 'aarch64')

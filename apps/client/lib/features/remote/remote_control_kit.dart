@@ -10,10 +10,10 @@ import '../../theme/brutal_widgets.dart';
 
 /// How finger touches on the mirrored screen control the host cursor (`F-28`).
 enum RemotePointerMode {
-  /// Laptop-style relative trackpad (1-finger move, tap=left, 2-finger tap=right, 2-finger drag=scroll).
+  /// Laptop-style relative trackpad (1-finger move, tap=left, 2-finger tap=right, 2-finger drag=scroll, pinch=zoom).
   touchpad,
 
-  /// Tap directly at screen coordinates (tap=left click at spot, long-press=right click, drag=left drag).
+  /// Tap directly at screen coordinates (tap=left click at spot, long-press=right click, drag=left drag, pinch=zoom).
   directTouch,
 }
 
@@ -48,6 +48,42 @@ class RemoteClickPulse {
   final Offset position;
   final Color color;
   final String label;
+}
+
+/// Result of diffing the previous committed buffer against the latest soft
+/// keyboard buffer so live typing works naturally with iOS/Android IME,
+/// autocorrect, swipe typing, and repeated backspaces without resetting the
+/// `TextEditingController` on every keystroke.
+class TextEditDiff {
+  const TextEditDiff({required this.backspaces, required this.inserted});
+
+  final int backspaces;
+  final String inserted;
+}
+
+bool _isLowSurrogate(int codeUnit) => codeUnit >= 0xDC00 && codeUnit <= 0xDFFF;
+
+/// Compute the minimal number of backspaces + inserted text needed to transform
+/// [prev] into [next] from their longest common UTF-16/rune prefix.
+TextEditDiff computeLiveTextDiff(String prev, String next) {
+  var prefix = 0;
+  final minLen = math.min(prev.length, next.length);
+  while (
+      prefix < minLen && prev.codeUnitAt(prefix) == next.codeUnitAt(prefix)) {
+    prefix++;
+  }
+  // Never split a UTF-16 surrogate pair (e.g. emojis).
+  if (prefix > 0 &&
+      ((prefix < prev.length && _isLowSurrogate(prev.codeUnitAt(prefix))) ||
+          (prefix < next.length && _isLowSurrogate(next.codeUnitAt(prefix))))) {
+    prefix--;
+  }
+  final removedTail = prev.substring(prefix);
+  final inserted = next.substring(prefix);
+  return TextEditDiff(
+    backspaces: removedTail.runes.length,
+    inserted: inserted,
+  );
 }
 
 /// Map a local touch/mouse point inside the screen pane back to normalized
@@ -170,8 +206,18 @@ int? asciiCharToHidKeycode(String char) {
   };
 }
 
+enum _TwoFingerMode { undecided, scroll, pinchZoom }
+
 /// Interactive touch & mouse gesture layer placed over the mirrored screen
 /// ONLY when `REMOTE MODE` is enabled (`F-28`).
+///
+/// Supports:
+/// - Touchpad 1-finger cursor steering + tap left click
+/// - Direct-Touch tap/long-press right-click/drag
+/// - 2-finger tap right click
+/// - 2-finger parallel drag smooth scroll
+/// - **2-finger Pinch-to-Zoom** (`1.0×`–`4.0×` sharp Host Zoom + Follow Cursor!)
+/// - Desktop physical mouse hover/click/wheel
 class RemoteScreenTouchSurface extends StatefulWidget {
   const RemoteScreenTouchSurface({
     super.key,
@@ -179,6 +225,7 @@ class RemoteScreenTouchSurface extends StatefulWidget {
     required this.mode,
     required this.sensitivity,
     required this.dragLocked,
+    required this.currentZoom,
     required this.paneSize,
     required this.videoSize,
     required this.cover,
@@ -187,6 +234,7 @@ class RemoteScreenTouchSurface extends StatefulWidget {
     required this.screenOffsetY,
     required this.quarterTurns,
     required this.onPulse,
+    this.onPinchZoom,
     required this.child,
   });
 
@@ -194,6 +242,7 @@ class RemoteScreenTouchSurface extends StatefulWidget {
   final RemotePointerMode mode;
   final double sensitivity;
   final bool dragLocked;
+  final double currentZoom;
   final Size paneSize;
   final Size videoSize;
   final bool cover;
@@ -202,6 +251,7 @@ class RemoteScreenTouchSurface extends StatefulWidget {
   final double screenOffsetY;
   final int quarterTurns;
   final void Function(RemoteClickPulse pulse) onPulse;
+  final void Function(double zoom, {required bool active})? onPinchZoom;
   final Widget child;
 
   @override
@@ -218,6 +268,15 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
   bool _directDragging = false;
   bool _longPressTriggered = false;
   Timer? _longPressTimer;
+
+  // 2-finger scroll vs pinch-to-zoom state
+  _TwoFingerMode _twoFingerMode = _TwoFingerMode.undecided;
+  double _pinchStartDist = 100.0;
+  Offset _pinchStartMid = Offset.zero;
+  Offset _lastTwoFingerMid = Offset.zero;
+  double _pinchStartZoom = 1.0;
+  double _lastEmittedPinchZoom = 1.0;
+  DateTime? _lastPinchEmitAt;
   double _scrollAccumX = 0.0;
   double _scrollAccumY = 0.0;
   int _lastMouseButtons = 0;
@@ -238,6 +297,16 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
         screenOffsetY: widget.screenOffsetY,
         quarterTurns: widget.quarterTurns,
       );
+
+  (Offset, Offset)? _twoFingerPoints() {
+    if (_pointers.length != 2) return null;
+    final iter = _pointers.values.iterator;
+    iter.moveNext();
+    final p0 = iter.current;
+    iter.moveNext();
+    final p1 = iter.current;
+    return (p0, p1);
+  }
 
   void _emitMoveRel(Offset delta) {
     final sink = widget.sink;
@@ -282,6 +351,7 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
       _totalMovePx = 0.0;
       _directDragging = false;
       _longPressTriggered = false;
+      _twoFingerMode = _TwoFingerMode.undecided;
       _scrollAccumX = 0.0;
       _scrollAccumY = 0.0;
     }
@@ -289,12 +359,28 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
     _downPositions[event.pointer] = event.localPosition;
     _maxPointersInGesture = math.max(_maxPointersInGesture, _pointers.length);
 
-    if (_pointers.length >= 2) {
+    if (_pointers.length == 2) {
       _longPressTimer?.cancel();
       if (_directDragging && sink != null) {
         _directDragging = false;
         sink.sendMouseButton('left', down: false);
       }
+      final pair = _twoFingerPoints();
+      if (pair != null) {
+        final (p0, p1) = pair;
+        _twoFingerMode = _TwoFingerMode.undecided;
+        _pinchStartDist = math.max((p0 - p1).distance, 24.0);
+        _pinchStartMid = (p0 + p1) * 0.5;
+        _lastTwoFingerMid = _pinchStartMid;
+        _pinchStartZoom = widget.currentZoom.clamp(1.0, 4.0);
+        _lastEmittedPinchZoom = _pinchStartZoom;
+        _lastPinchEmitAt = null;
+      }
+      return;
+    }
+
+    if (_pointers.length > 2) {
+      _longPressTimer?.cancel();
       return;
     }
 
@@ -337,23 +423,63 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
       _longPressTimer?.cancel();
     }
 
-    if (sink == null) return;
-
-    // 2-finger drag = smooth vertical & horizontal scroll in BOTH modes!
+    // 2-finger gesture: automatically distinguish Pinch-to-Zoom vs Parallel Scroll!
     if (_pointers.length == 2) {
-      _scrollAccumX += delta.dx * 0.9;
-      _scrollAccumY += delta.dy * 0.9;
-      final sx = _scrollAccumX.truncate();
-      final sy = _scrollAccumY.truncate();
-      if (sx != 0 || sy != 0) {
-        _scrollAccumX -= sx;
-        _scrollAccumY -= sy;
-        sink.sendMouseScroll(sx, sy);
+      final pair = _twoFingerPoints();
+      if (pair == null) return;
+      final (p0, p1) = pair;
+      final curDist = (p0 - p1).distance;
+      final curMid = (p0 + p1) * 0.5;
+
+      if (_twoFingerMode == _TwoFingerMode.undecided) {
+        final distDelta = (curDist - _pinchStartDist).abs();
+        final midDelta = (curMid - _pinchStartMid).distance;
+        if (widget.onPinchZoom != null &&
+            distDelta >= 16.0 &&
+            distDelta >= midDelta * 0.70) {
+          _twoFingerMode = _TwoFingerMode.pinchZoom;
+        } else if (midDelta >= 12.0) {
+          _twoFingerMode = _TwoFingerMode.scroll;
+          _lastTwoFingerMid = curMid;
+        }
+      }
+
+      if (_twoFingerMode == _TwoFingerMode.pinchZoom) {
+        final scaleRatio = curDist / _pinchStartDist;
+        final rawZoom = (_pinchStartZoom * scaleRatio).clamp(1.0, 4.0);
+        final snapped =
+            rawZoom <= 1.05 ? 1.0 : (rawZoom * 20.0).round() / 20.0;
+        final now = DateTime.now();
+        final elapsedOk = _lastPinchEmitAt == null ||
+            now.difference(_lastPinchEmitAt!).inMilliseconds >= 45;
+        if (elapsedOk && (snapped - _lastEmittedPinchZoom).abs() >= 0.04) {
+          _lastEmittedPinchZoom = snapped;
+          _lastPinchEmitAt = now;
+          widget.onPinchZoom?.call(snapped, active: true);
+        }
+        return;
+      }
+
+      if (_twoFingerMode == _TwoFingerMode.scroll && sink != null) {
+        final midStep = curMid - _lastTwoFingerMid;
+        _lastTwoFingerMid = curMid;
+        _scrollAccumX += midStep.dx * 1.4;
+        _scrollAccumY += midStep.dy * 1.4;
+        final sx = _scrollAccumX.truncate();
+        final sy = _scrollAccumY.truncate();
+        if (sx != 0 || sy != 0) {
+          _scrollAccumX -= sx;
+          _scrollAccumY -= sy;
+          sink.sendMouseScroll(sx, sy);
+        }
       }
       return;
     }
 
-    if (_pointers.length != 1 || _longPressTriggered) return;
+    if (sink == null || _pointers.length != 1 || _longPressTriggered) return;
+
+    // Prevent accidental cursor jump while lifting the 2nd finger after a pinch/scroll.
+    if (_maxPointersInGesture >= 2) return;
 
     if (widget.mode == RemotePointerMode.touchpad) {
       _emitMoveRel(delta);
@@ -412,9 +538,15 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
       return;
     }
 
+    final wasPinching = _twoFingerMode == _TwoFingerMode.pinchZoom;
     final downPos = _downPositions.remove(event.pointer) ?? event.localPosition;
     _pointers.remove(event.pointer);
     _longPressTimer?.cancel();
+
+    if (_pointers.length < 2 && wasPinching) {
+      _twoFingerMode = _TwoFingerMode.undecided;
+      widget.onPinchZoom?.call(_lastEmittedPinchZoom, active: false);
+    }
 
     if (_pointers.isNotEmpty) return;
 
@@ -426,7 +558,7 @@ class _RemoteScreenTouchSurfaceState extends State<RemoteScreenTouchSurface> {
       return;
     }
 
-    if (cancelled || _longPressTriggered || sink == null) return;
+    if (cancelled || _longPressTriggered || wasPinching || sink == null) return;
 
     final elapsedMs = _gestureStart == null
         ? 999
@@ -551,7 +683,7 @@ class _VirtualTrackpadDrawerState extends State<VirtualTrackpadDrawer> {
           widget.sensitivity *
           1.25 *
           accel;
-      final dy = (delta.dy / math.max(size.height, 140.0)) *
+      final dy = (delta.dy / math.max(size.height, 120.0)) *
           widget.sensitivity *
           0.85 *
           accel;
@@ -582,9 +714,12 @@ class _VirtualTrackpadDrawerState extends State<VirtualTrackpadDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final isCompactLandscape =
+        screenSize.width > screenSize.height && screenSize.height < 520;
     return BrutalCard(
       color: BrutalColors.paper,
-      padding: const EdgeInsets.all(8),
+      padding: EdgeInsets.all(isCompactLandscape ? 6 : 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -621,7 +756,7 @@ class _VirtualTrackpadDrawerState extends State<VirtualTrackpadDrawer> {
           ),
           const SizedBox(height: 6),
           SizedBox(
-            height: 138,
+            height: isCompactLandscape ? 94 : 138,
             child: Row(
               children: [
                 // Trackpad touch area
@@ -651,7 +786,7 @@ class _VirtualTrackpadDrawerState extends State<VirtualTrackpadDrawer> {
                             painter: _DotGridPainter(),
                             child: Center(
                               child: Padding(
-                                padding: const EdgeInsets.all(10),
+                                padding: const EdgeInsets.all(8),
                                 child: Text(
                                   widget.dragLocked
                                       ? 'DRAG AKTIF — GESER UNTUK MENARIK'
@@ -701,24 +836,28 @@ class _VirtualTrackpadDrawerState extends State<VirtualTrackpadDrawer> {
                         children: [
                           InkWell(
                             onTap: () => widget.sink?.sendMouseScroll(0, 48),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 8),
-                              child: Icon(Icons.keyboard_arrow_up,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                  vertical: isCompactLandscape ? 4 : 8),
+                              child: const Icon(Icons.keyboard_arrow_up,
                                   size: 20, color: BrutalColors.ink),
                             ),
                           ),
-                          RotatedBox(
-                            quarterTurns: 3,
-                            child: Text(
-                              'SCROLL',
-                              style: BrutalTokens.mono.copyWith(fontSize: 9.5),
+                          if (!isCompactLandscape)
+                            RotatedBox(
+                              quarterTurns: 3,
+                              child: Text(
+                                'SCROLL',
+                                style:
+                                    BrutalTokens.mono.copyWith(fontSize: 9.5),
+                              ),
                             ),
-                          ),
                           InkWell(
                             onTap: () => widget.sink?.sendMouseScroll(0, -48),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 8),
-                              child: Icon(Icons.keyboard_arrow_down,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                  vertical: isCompactLandscape ? 4 : 8),
+                              child: const Icon(Icons.keyboard_arrow_down,
                                   size: 20, color: BrutalColors.ink),
                             ),
                           ),
@@ -854,9 +993,15 @@ class _HoldableMouseButton extends StatelessWidget {
   }
 }
 
-/// Real soft-keyboard bridge (`F-29`): every character & Backspace pressed on
-/// the phone keyboard streams directly to the host, plus modifier latches
-/// (`CTRL`, `ALT`, `⌘/WIN`, `SHIFT`) and 1-tap `PASTE HP`.
+/// Real soft-keyboard bridge (`F-29`) engineered specifically for smooth iOS &
+/// Android IME input:
+/// - **LIVE mode (default):** Keeps typed text visible in the field and sends
+///   minimal prefix diffs (`computeLiveTextDiff`) WITHOUT resetting
+///   `TextEditingController` on every keystroke — eliminating iOS keyboard
+///   flicker, Auto-Caps resets, and dropped characters, while still supporting
+///   repeated Backspace when empty, iOS autocorrect/swipe, and modifier chords!
+/// - **DRAFT mode:** Type and edit a full message comfortably on the phone,
+///   then tap `KIRIM` to inject it in one shot.
 class RemoteVirtualKeyboardBar extends StatefulWidget {
   const RemoteVirtualKeyboardBar({
     super.key,
@@ -875,9 +1020,14 @@ class RemoteVirtualKeyboardBar extends StatefulWidget {
 }
 
 class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
-  static const String _sentinel = '\u200B';
+  /// Plain ASCII space anchor (never `\u200B`, which breaks iOS UITextInput).
+  /// Allows pressing iOS Backspace even when the user hasn't typed anything yet.
+  static const String _anchor = ' ';
+
   late final TextEditingController _controller;
   final FocusNode _focusNode = FocusNode();
+  bool _liveMode = true;
+  String _committed = _anchor;
   bool _ctrl = false;
   bool _alt = false;
   bool _meta = false;
@@ -889,7 +1039,7 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: _sentinel);
+    _controller = TextEditingController(text: _anchor);
     _controller.selection = const TextSelection.collapsed(offset: 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
@@ -903,32 +1053,46 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
     super.dispose();
   }
 
-  void _resetField() {
+  void _setBuffer(String text) {
     _syncing = true;
-    _controller.value = const TextEditingValue(
-      text: _sentinel,
-      selection: TextSelection.collapsed(offset: 1),
+    _committed = text;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
     );
     _syncing = false;
   }
 
-  void _onChanged(String value) {
-    if (_syncing) return;
-    final sink = widget.sink;
-    if (value.isEmpty) {
-      // User pressed Backspace over the sentinel!
-      sink?.sendShortcut('backspace');
-      _resetField();
-      return;
+  void _toggleLiveMode() {
+    final nextLive = !_liveMode;
+    setState(() => _liveMode = nextLive);
+    if (nextLive) {
+      _setBuffer(_anchor);
+    } else {
+      _setBuffer('');
     }
-    final typed = value.replaceAll(_sentinel, '');
-    if (typed.isEmpty) {
-      _resetField();
+    _focusNode.requestFocus();
+  }
+
+  void _onChanged(String value) {
+    if (_syncing || !_liveMode) return;
+    final sink = widget.sink;
+
+    // User tapped Backspace at the very beginning -> send real Backspace and
+    // re-arm the single-space anchor so repeated Backspace works smoothly!
+    if (value.isEmpty) {
+      sink?.sendShortcut('backspace');
+      _setBuffer(_anchor);
       return;
     }
 
-    if (_hasModifier && typed.length == 1) {
-      final hid = asciiCharToHidKeycode(typed);
+    final diff = computeLiveTextDiff(_committed, value);
+
+    // If a modifier key (CTRL / OPT / CMD / SHIFT) is latched, convert a single
+    // inserted character into a real HID key chord (e.g. Cmd+L) without leaving
+    // stray text in the preview box.
+    if (_hasModifier && diff.backspaces == 0 && diff.inserted.length == 1) {
+      final hid = asciiCharToHidKeycode(diff.inserted);
       if (hid != null) {
         sink?.sendKeyTap(
           hid,
@@ -938,7 +1102,7 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
           meta: _meta,
         );
       } else {
-        sink?.sendText(typed);
+        sink?.sendText(diff.inserted);
       }
       setState(() {
         _ctrl = false;
@@ -946,10 +1110,40 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
         _meta = false;
         _shift = false;
       });
-    } else {
-      sink?.sendText(typed);
+      _setBuffer(_committed);
+      return;
     }
-    _resetField();
+
+    for (var i = 0; i < diff.backspaces; i++) {
+      sink?.sendShortcut('backspace');
+    }
+    if (diff.inserted.isNotEmpty) {
+      sink?.sendText(diff.inserted);
+    }
+
+    // Keep the user's visible text untouched (zero iOS UITextInput fight!),
+    // only trimming gracefully on a space boundary if the preview gets very long.
+    _committed = value;
+    if (_committed.length > 64 && _committed.endsWith(' ')) {
+      _setBuffer(_anchor);
+    }
+  }
+
+  void _submitDraftOrEnter() {
+    final sink = widget.sink;
+    if (_liveMode) {
+      sink?.sendShortcut('enter');
+      _setBuffer(_anchor);
+    } else {
+      final text = _controller.text;
+      if (text.isNotEmpty) {
+        sink?.sendText(text);
+        _setBuffer('');
+      } else {
+        sink?.sendShortcut('enter');
+      }
+    }
+    _focusNode.requestFocus();
   }
 
   Future<void> _pastePhoneClipboard() async {
@@ -962,66 +1156,86 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
 
   @override
   Widget build(BuildContext context) {
-    final metaLabel = widget.isMacHost ? '⌘ CMD' : 'WIN';
+    final metaLabel = widget.isMacHost ? '⌘' : 'WIN';
     final altLabel = widget.isMacHost ? 'OPT' : 'ALT';
     return BrutalCard(
       color: BrutalColors.paper,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
+              BrutalButton(
+                label: _liveMode ? 'LIVE' : 'DRAFT',
+                small: true,
+                variant:
+                    _liveMode ? BrutalVariant.mint : BrutalVariant.primary,
+                onPressed: _toggleLiveMode,
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: TextField(
                   controller: _controller,
                   focusNode: _focusNode,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  textInputAction: TextInputAction.send,
+                  autocorrect: !_liveMode,
+                  enableSuggestions: !_liveMode,
+                  textCapitalization: TextCapitalization.none,
+                  textInputAction: _liveMode
+                      ? TextInputAction.done
+                      : TextInputAction.send,
                   onChanged: _onChanged,
-                  onSubmitted: (_) {
-                    widget.sink?.sendShortcut('enter');
-                    _resetField();
-                    _focusNode.requestFocus();
-                  },
+                  onSubmitted: (_) => _submitDraftOrEnter(),
                   style: BrutalTokens.mono.copyWith(fontSize: 13),
                   decoration: InputDecoration(
                     isDense: true,
                     filled: true,
                     fillColor: BrutalColors.white,
                     hintText: _hasModifier
-                        ? 'Ketik 1 huruf untuk kombinasi tombol...'
-                        : 'Ketik langsung ke laptop...',
+                        ? 'Ketik 1 huruf untuk shortcut...'
+                        : (_liveMode
+                            ? 'Ketik langsung (real-time)...'
+                            : 'Ketik teks lalu tekan KIRIM...'),
                     contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 9),
+                        horizontal: 10, vertical: 8),
                     enabledBorder: const OutlineInputBorder(
                       borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
-                      borderSide: BorderSide(color: BrutalColors.ink, width: 2.5),
+                      borderSide:
+                          BorderSide(color: BrutalColors.ink, width: 2.5),
                     ),
                     focusedBorder: const OutlineInputBorder(
                       borderRadius: BorderRadius.all(BrutalTokens.radiusCard),
-                      borderSide: BorderSide(color: BrutalColors.blue, width: 3),
+                      borderSide:
+                          BorderSide(color: BrutalColors.blue, width: 3),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              BrutalButton(
-                label: '⌫',
-                small: true,
-                variant: BrutalVariant.ghost,
-                onPressed: () => widget.sink?.sendShortcut('backspace'),
-              ),
-              const SizedBox(width: 6),
-              BrutalButton(
-                label: '↵',
-                small: true,
-                variant: BrutalVariant.mint,
-                onPressed: () => widget.sink?.sendShortcut('enter'),
-              ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
+              if (!_liveMode) ...[
+                BrutalButton(
+                  label: 'KIRIM',
+                  small: true,
+                  variant: BrutalVariant.mint,
+                  onPressed: _submitDraftOrEnter,
+                ),
+              ] else ...[
+                BrutalButton(
+                  label: '⌫',
+                  small: true,
+                  variant: BrutalVariant.ghost,
+                  onPressed: () => widget.sink?.sendShortcut('backspace'),
+                ),
+                const SizedBox(width: 4),
+                BrutalButton(
+                  label: '↵',
+                  small: true,
+                  variant: BrutalVariant.mint,
+                  onPressed: _submitDraftOrEnter,
+                ),
+              ],
+              const SizedBox(width: 4),
               BrutalButton(
                 label: '✕',
                 small: true,
@@ -1042,14 +1256,14 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
                       _ctrl ? BrutalVariant.primary : BrutalVariant.ghost,
                   onPressed: () => setState(() => _ctrl = !_ctrl),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: altLabel,
                   small: true,
                   variant: _alt ? BrutalVariant.primary : BrutalVariant.ghost,
                   onPressed: () => setState(() => _alt = !_alt),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: metaLabel,
                   small: true,
@@ -1057,7 +1271,7 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
                       _meta ? BrutalVariant.primary : BrutalVariant.ghost,
                   onPressed: () => setState(() => _meta = !_meta),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: 'SHIFT',
                   small: true,
@@ -1065,27 +1279,36 @@ class _RemoteVirtualKeyboardBarState extends State<RemoteVirtualKeyboardBar> {
                       _shift ? BrutalVariant.primary : BrutalVariant.ghost,
                   onPressed: () => setState(() => _shift = !_shift),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: 'PASTE HP',
                   small: true,
                   variant: BrutalVariant.blue,
                   onPressed: _pastePhoneClipboard,
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: 'ESC',
                   small: true,
                   variant: BrutalVariant.ghost,
                   onPressed: () => widget.sink?.sendShortcut('escape'),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
                 BrutalButton(
                   label: 'TAB',
                   small: true,
                   variant: BrutalVariant.ghost,
                   onPressed: () => widget.sink?.sendShortcut('tab'),
                 ),
+                if (_liveMode) ...[
+                  const SizedBox(width: 4),
+                  BrutalButton(
+                    label: 'CLR',
+                    small: true,
+                    variant: BrutalVariant.ghost,
+                    onPressed: () => _setBuffer(_anchor),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1144,127 +1367,136 @@ class RemoteQuickKeysDrawer extends StatelessWidget {
     return BrutalCard(
       color: BrutalColors.paper,
       padding: const EdgeInsets.all(10),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                isMacHost ? 'OS QUICK KEYS (MACOS)' : 'OS QUICK KEYS',
-                style: BrutalTokens.mono.copyWith(fontSize: 11),
-              ),
-              const Spacer(),
-              BrutalButton(
-                label: '− ZOOM',
-                small: true,
-                variant: BrutalVariant.ghost,
-                onPressed: () => onAdjustHostZoom(-0.5),
-              ),
-              const SizedBox(width: 4),
-              BrutalButton(
-                label: '${hostZoom.toStringAsFixed(1)}×',
-                small: true,
-                variant: hostZoom > 1.01
-                    ? BrutalVariant.primary
-                    : BrutalVariant.ghost,
-                onPressed: () => onAdjustHostZoom(0),
-              ),
-              const SizedBox(width: 4),
-              BrutalButton(
-                label: '+ ZOOM',
-                small: true,
-                variant: BrutalVariant.primary,
-                onPressed: () => onAdjustHostZoom(0.5),
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: onClose,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: BrutalColors.magenta,
-                    border: Border.all(color: BrutalColors.ink, width: 2),
-                    borderRadius:
-                        const BorderRadius.all(BrutalTokens.radiusBadge),
+              Row(
+                children: [
+                  Text(
+                    isMacHost ? 'OS QUICK KEYS (MACOS)' : 'OS QUICK KEYS',
+                    style: BrutalTokens.mono.copyWith(fontSize: 11),
                   ),
-                  child: Text(
-                    '✕',
-                    style: BrutalTokens.mono.copyWith(
-                      color: BrutalColors.white,
-                      fontSize: 11,
+                  const Spacer(),
+                  BrutalButton(
+                    label: '− ZOOM',
+                    small: true,
+                    variant: BrutalVariant.ghost,
+                    onPressed: () => onAdjustHostZoom(-0.5),
+                  ),
+                  const SizedBox(width: 4),
+                  BrutalButton(
+                    label: '${hostZoom.toStringAsFixed(1)}×',
+                    small: true,
+                    variant: hostZoom > 1.01
+                        ? BrutalVariant.primary
+                        : BrutalVariant.ghost,
+                    onPressed: () => onAdjustHostZoom(0),
+                  ),
+                  const SizedBox(width: 4),
+                  BrutalButton(
+                    label: '+ ZOOM',
+                    small: true,
+                    variant: BrutalVariant.primary,
+                    onPressed: () => onAdjustHostZoom(0.5),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: onClose,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: BrutalColors.magenta,
+                        border: Border.all(color: BrutalColors.ink, width: 2),
+                        borderRadius:
+                            const BorderRadius.all(BrutalTokens.radiusBadge),
+                      ),
+                      child: Text(
+                        '✕',
+                        style: BrutalTokens.mono.copyWith(
+                          color: BrutalColors.white,
+                          fontSize: 11,
+                        ),
+                      ),
                     ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              // Arrow D-Pad + Enter/Backspace + Follow-Cursor quick bar
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final item in const <(String, String)>[
+                      ('←', 'arrow_left'),
+                      ('↑', 'arrow_up'),
+                      ('↓', 'arrow_down'),
+                      ('→', 'arrow_right'),
+                      ('ENTER', 'enter'),
+                      ('BS ⌫', 'backspace'),
+                    ]) ...[
+                      BrutalButton(
+                        label: item.$1,
+                        small: true,
+                        variant: item.$1 == 'ENTER'
+                            ? BrutalVariant.mint
+                            : BrutalVariant.blue,
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          sink?.sendShortcut(item.$2);
+                        },
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    BrutalButton(
+                      label: hostFollowCursor ? 'FOLLOW: ON' : 'FOLLOW: OFF',
+                      small: true,
+                      variant: hostFollowCursor
+                          ? BrutalVariant.mint
+                          : BrutalVariant.ghost,
+                      onPressed: onToggleHostFollow,
+                    ),
+                  ],
                 ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                children: [
+                  for (final pair in quickPairs)
+                    BrutalButton(
+                      label: pair.$1,
+                      small: true,
+                      variant: pair.$2 == 'close_window'
+                          ? BrutalVariant.danger
+                          : BrutalVariant.ghost,
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        sink?.sendShortcut(pair.$2);
+                      },
+                    ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          // Arrow D-Pad + Enter/Backspace + Follow-Cursor quick bar
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final item in const <(String, String)>[
-                  ('←', 'arrow_left'),
-                  ('↑', 'arrow_up'),
-                  ('↓', 'arrow_down'),
-                  ('→', 'arrow_right'),
-                  ('ENTER', 'enter'),
-                  ('BS ⌫', 'backspace'),
-                ]) ...[
-                  BrutalButton(
-                    label: item.$1,
-                    small: true,
-                    variant: item.$1 == 'ENTER'
-                        ? BrutalVariant.mint
-                        : BrutalVariant.blue,
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      sink?.sendShortcut(item.$2);
-                    },
-                  ),
-                  const SizedBox(width: 5),
-                ],
-                BrutalButton(
-                  label: hostFollowCursor ? 'FOLLOW: ON' : 'FOLLOW: OFF',
-                  small: true,
-                  variant: hostFollowCursor
-                      ? BrutalVariant.mint
-                      : BrutalVariant.ghost,
-                  onPressed: onToggleHostFollow,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 5,
-            runSpacing: 5,
-            children: [
-              for (final pair in quickPairs)
-                BrutalButton(
-                  label: pair.$1,
-                  small: true,
-                  variant: pair.$2 == 'close_window'
-                      ? BrutalVariant.danger
-                      : BrutalVariant.ghost,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    sink?.sendShortcut(pair.$2);
-                  },
-                ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Compact 2-row Neobrutalism Remote Desktop Control Dock shown when
-/// `REMOTE MODE` is active so maximum screen area stays visible on phones.
+/// Compact Neobrutalism Remote Desktop Control Dock shown when `REMOTE MODE`
+/// is active. Automatically collapses into a **single ultra-slim horizontal
+/// row** in Landscape on phones so maximum laptop screen stays visible, and
+/// includes a 1-tap `CLEAN` button for 100% fullscreen remote control!
 class RemoteControlDock extends StatelessWidget {
   const RemoteControlDock({
     super.key,
@@ -1284,6 +1516,7 @@ class RemoteControlDock extends StatelessWidget {
     required this.onToggleTrackpad,
     required this.onToggleKeyboard,
     required this.onToggleQuickKeys,
+    required this.onEnterCleanMode,
     required this.onShowAccessibilityHelp,
     required this.onExitRemoteMode,
   });
@@ -1304,15 +1537,146 @@ class RemoteControlDock extends StatelessWidget {
   final VoidCallback onToggleTrackpad;
   final VoidCallback onToggleKeyboard;
   final VoidCallback onToggleQuickKeys;
+  final VoidCallback onEnterCleanMode;
   final VoidCallback onShowAccessibilityHelp;
   final VoidCallback onExitRemoteMode;
 
+  List<Widget> _mouseButtons() => <Widget>[
+        BrutalButton(
+          label: 'L-CLICK',
+          small: true,
+          variant: BrutalVariant.primary,
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            sink?.sendMouseClick('left');
+          },
+        ),
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: '2×',
+          small: true,
+          variant: BrutalVariant.primary,
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            sink?.sendDoubleClick();
+          },
+        ),
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: dragLocked ? 'DRAG ON' : 'DRAG',
+          small: true,
+          variant: dragLocked ? BrutalVariant.mint : BrutalVariant.ghost,
+          onPressed: onToggleDragLock,
+        ),
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: 'R-CLICK',
+          small: true,
+          variant: BrutalVariant.blue,
+          onPressed: () {
+            HapticFeedback.lightImpact();
+            sink?.sendMouseClick('right');
+          },
+        ),
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: 'MID',
+          small: true,
+          variant: BrutalVariant.ghost,
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            sink?.sendMouseClick('middle');
+          },
+        ),
+        const SizedBox(width: 5),
+        BrutalButton(
+          label: '▲',
+          small: true,
+          variant: BrutalVariant.ghost,
+          onPressed: () => sink?.sendMouseScroll(0, 60),
+        ),
+        const SizedBox(width: 4),
+        BrutalButton(
+          label: '▼',
+          small: true,
+          variant: BrutalVariant.ghost,
+          onPressed: () => sink?.sendMouseScroll(0, -60),
+        ),
+      ];
+
+  List<Widget> _toolButtons() {
+    final sensLabel = '${sensitivity.toStringAsFixed(1)}×';
+    return <Widget>[
+      BrutalButton(
+        label: pointerMode == RemotePointerMode.touchpad ? 'TOUCHPAD' : 'DIRECT',
+        icon: pointerMode == RemotePointerMode.touchpad
+            ? Icons.touch_app
+            : Icons.ads_click,
+        small: true,
+        variant: BrutalVariant.mint,
+        onPressed: onTogglePointerMode,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'PAD',
+        icon: Icons.mouse,
+        small: true,
+        variant: trackpadOpen ? BrutalVariant.primary : BrutalVariant.ghost,
+        onPressed: onToggleTrackpad,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'KEYB',
+        icon: Icons.keyboard,
+        small: true,
+        variant: keyboardOpen ? BrutalVariant.primary : BrutalVariant.ghost,
+        onPressed: onToggleKeyboard,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'KEYS',
+        icon: Icons.bolt,
+        small: true,
+        variant: quickKeysOpen ? BrutalVariant.primary : BrutalVariant.ghost,
+        onPressed: onToggleQuickKeys,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'CLEAN',
+        icon: Icons.visibility_off,
+        small: true,
+        variant: BrutalVariant.blue,
+        onPressed: onEnterCleanMode,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'SENS $sensLabel',
+        small: true,
+        variant: BrutalVariant.ghost,
+        onPressed: onCycleSensitivity,
+      ),
+      const SizedBox(width: 5),
+      BrutalButton(
+        label: 'LOCK',
+        icon: Icons.lock,
+        small: true,
+        variant: BrutalVariant.danger,
+        onPressed: onExitRemoteMode,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final sensLabel = '${sensitivity.toStringAsFixed(1)}×';
+    final screenSize = MediaQuery.sizeOf(context);
+    final isCompactLandscape =
+        screenSize.width > screenSize.height && screenSize.height < 520;
     return BrutalCard(
       color: BrutalColors.paper,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: isCompactLandscape ? 8 : 10,
+        vertical: isCompactLandscape ? 5 : 8,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1321,9 +1685,9 @@ class RemoteControlDock extends StatelessWidget {
             GestureDetector(
               onTap: onShowAccessibilityHelp,
               child: Container(
-                margin: const EdgeInsets.only(bottom: 7),
+                margin: const EdgeInsets.only(bottom: 6),
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: !hostInputEnabled
                       ? BrutalColors.magenta
@@ -1349,140 +1713,34 @@ class RemoteControlDock extends StatelessWidget {
               ),
             ),
           ],
-          // Row 1: Instant Virtual Mouse Actions (L-Click, 2x, Drag, Mid, R-Click, Scroll)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                BrutalButton(
-                  label: 'L-CLICK',
-                  small: true,
-                  variant: BrutalVariant.primary,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    sink?.sendMouseClick('left');
-                  },
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: '2×',
-                  small: true,
-                  variant: BrutalVariant.primary,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    sink?.sendDoubleClick();
-                  },
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: dragLocked ? 'DRAG ON' : 'DRAG',
-                  small: true,
-                  variant:
-                      dragLocked ? BrutalVariant.mint : BrutalVariant.ghost,
-                  onPressed: onToggleDragLock,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'R-CLICK',
-                  small: true,
-                  variant: BrutalVariant.blue,
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    sink?.sendMouseClick('right');
-                  },
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'MID',
-                  small: true,
-                  variant: BrutalVariant.ghost,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    sink?.sendMouseClick('middle');
-                  },
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: '▲',
-                  small: true,
-                  variant: BrutalVariant.ghost,
-                  onPressed: () => sink?.sendMouseScroll(0, 60),
-                ),
-                const SizedBox(width: 4),
-                BrutalButton(
-                  label: '▼',
-                  small: true,
-                  variant: BrutalVariant.ghost,
-                  onPressed: () => sink?.sendMouseScroll(0, -60),
-                ),
-              ],
+          if (isCompactLandscape)
+            // Single sleek horizontal toolbar in Landscape to maximize screen space!
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: <Widget>[
+                  ..._mouseButtons(),
+                  Container(
+                    width: 2,
+                    height: 22,
+                    margin: const EdgeInsets.symmetric(horizontal: 7),
+                    color: BrutalColors.ink,
+                  ),
+                  ..._toolButtons(),
+                ],
+              ),
+            )
+          else ...[
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: _mouseButtons()),
             ),
-          ),
-          const SizedBox(height: 6),
-          // Row 2: Mode, Virtual Trackpad, Keyboard, Quick Keys, Sensitivity, Studio Lock
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                BrutalButton(
-                  label: pointerMode == RemotePointerMode.touchpad
-                      ? 'TOUCHPAD'
-                      : 'DIRECT',
-                  icon: pointerMode == RemotePointerMode.touchpad
-                      ? Icons.touch_app
-                      : Icons.ads_click,
-                  small: true,
-                  variant: BrutalVariant.mint,
-                  onPressed: onTogglePointerMode,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'PAD',
-                  icon: Icons.mouse,
-                  small: true,
-                  variant: trackpadOpen
-                      ? BrutalVariant.primary
-                      : BrutalVariant.ghost,
-                  onPressed: onToggleTrackpad,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'KEYB',
-                  icon: Icons.keyboard,
-                  small: true,
-                  variant: keyboardOpen
-                      ? BrutalVariant.primary
-                      : BrutalVariant.ghost,
-                  onPressed: onToggleKeyboard,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'KEYS',
-                  icon: Icons.bolt,
-                  small: true,
-                  variant: quickKeysOpen
-                      ? BrutalVariant.primary
-                      : BrutalVariant.ghost,
-                  onPressed: onToggleQuickKeys,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'SENS $sensLabel',
-                  small: true,
-                  variant: BrutalVariant.ghost,
-                  onPressed: onCycleSensitivity,
-                ),
-                const SizedBox(width: 5),
-                BrutalButton(
-                  label: 'LOCK',
-                  icon: Icons.lock,
-                  small: true,
-                  variant: BrutalVariant.danger,
-                  onPressed: onExitRemoteMode,
-                ),
-              ],
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: _toolButtons()),
             ),
-          ),
+          ],
         ],
       ),
     );

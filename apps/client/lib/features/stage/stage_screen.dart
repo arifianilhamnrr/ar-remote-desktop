@@ -76,6 +76,9 @@ class _StageScreenState extends State<StageScreen> {
   String _hostOs = 'macos';
   RemoteClickPulse? _clickPulse;
   Timer? _pulseTimer;
+  double? _pinchHudZoom;
+  Timer? _pinchHudTimer;
+  DateTime? _ignoreRemoteZoomUntil;
 
   RemoteInputSink? get _activeInputSink => widget.debugInputSink ?? _client;
   bool get _isMacHost => _hostOs == 'macos' || _hostOs == 'mac_os';
@@ -353,8 +356,12 @@ class _StageScreenState extends State<StageScreen> {
       },
       onViewportChanged: (zoom, followCursor) {
         if (mounted) {
+          final ignoreZoom = _ignoreRemoteZoomUntil != null &&
+              DateTime.now().isBefore(_ignoreRemoteZoomUntil!);
           setState(() {
-            _hostZoom = zoom;
+            if (!ignoreZoom) {
+              _hostZoom = zoom;
+            }
             _hostFollowCursor = followCursor;
           });
         }
@@ -392,6 +399,7 @@ class _StageScreenState extends State<StageScreen> {
   @override
   void dispose() {
     _pulseTimer?.cancel();
+    _pinchHudTimer?.cancel();
     if (_dragLocked) {
       _activeInputSink?.sendMouseButton('left', down: false);
     }
@@ -459,6 +467,44 @@ class _StageScreenState extends State<StageScreen> {
       _hostFollowCursor = follow;
     });
     _client?.setHostViewport(zoom: nextZoom, followCursor: follow);
+  }
+
+  void _handlePinchZoom(double zoom, {required bool active}) {
+    final clamped = zoom <= 1.03 ? 1.0 : zoom.clamp(1.0, 4.0);
+    final follow = clamped > 1.01 ? true : _hostFollowCursor;
+    _ignoreRemoteZoomUntil = DateTime.now()
+        .add(Duration(milliseconds: active ? 450 : 300));
+    _pinchHudTimer?.cancel();
+    setState(() {
+      _hostZoom = clamped;
+      _hostFollowCursor = follow;
+      _pinchHudZoom = clamped;
+    });
+    _client?.setHostViewport(zoom: clamped, followCursor: follow);
+    if (!active) {
+      _pinchHudTimer = Timer(const Duration(milliseconds: 550), () {
+        if (mounted) setState(() => _pinchHudZoom = null);
+      });
+    }
+  }
+
+  void _enterRemoteCleanMode() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _cleanMode = true;
+      _trackpadOpen = false;
+      _keyboardOpen = false;
+      _quickKeysOpen = false;
+    });
+    _hint(
+      'Remote Clean ON — tap 3 jari / double-tap pojok kanan atas untuk keluar',
+    );
+  }
+
+  void _exitCleanMode() {
+    if (!_cleanMode) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    setState(() => _cleanMode = false);
   }
 
   void _showAccessibilityHelp() {
@@ -2102,6 +2148,7 @@ class _StageScreenState extends State<StageScreen> {
                       mode: _pointerMode,
                       sensitivity: _pointerSensitivity,
                       dragLocked: _dragLocked,
+                      currentZoom: _hostZoom,
                       paneSize: constraints.biggest,
                       videoSize: videoSize,
                       cover: _screenCover,
@@ -2110,6 +2157,7 @@ class _StageScreenState extends State<StageScreen> {
                       screenOffsetY: _screenOffsetY,
                       quarterTurns: _screenQuarterTurns,
                       onPulse: _triggerClickPulse,
+                      onPinchZoom: _handlePinchZoom,
                       child: transformedScreen,
                     )
                   else
@@ -2669,7 +2717,7 @@ class _StageScreenState extends State<StageScreen> {
         onPointerDown: (_) {
           _activePointers += 1;
           if (_cleanMode && _activePointers >= 3) {
-            setState(() => _cleanMode = false);
+            _exitCleanMode();
           }
         },
         onPointerUp: (_) => _activePointers = (_activePointers - 1).clamp(0, 10),
@@ -2737,18 +2785,36 @@ class _StageScreenState extends State<StageScreen> {
             if (!_cleanMode) _buildTelemetryStrip(t),
             if (!_cleanMode) _buildControlDock(),
 
-            // Hidden Clean-Mode exit zone (long-press top-right or 3-finger tap anywhere)
+            // Transient Pinch-to-Zoom pill (shown briefly while pinching, even in Clean Mode)
+            if (_remoteMode && _pinchHudZoom != null)
+              Positioned(
+                top: _cleanMode ? 18 : 66,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: BrutalBadge(
+                      label:
+                          'ZOOM ${_formatZoom(_pinchHudZoom!)}×${_pinchHudZoom! > 1.01 && _hostFollowCursor ? ' • FOLLOW' : ''}',
+                      color: BrutalColors.yellow,
+                    ),
+                  ),
+                ),
+              ),
+
+            // Hidden Clean-Mode exit zone (double-tap / long-press top-right or 3-finger tap anywhere)
             if (_cleanMode)
               Positioned(
                 top: 0,
                 right: 0,
-                width: 64,
-                height: 64,
+                width: 72,
+                height: 72,
                 child: Semantics(
-                  label: 'Long press to exit clean feed mode',
+                  label: 'Double tap or long press to exit clean feed mode',
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onLongPress: () => setState(() => _cleanMode = false),
+                    onDoubleTap: _exitCleanMode,
+                    onLongPress: _exitCleanMode,
                   ),
                 ),
               ),
@@ -2972,6 +3038,7 @@ class _StageScreenState extends State<StageScreen> {
                         _keyboardOpen = false;
                       }
                     }),
+                    onEnterCleanMode: _enterRemoteCleanMode,
                     onShowAccessibilityHelp: _showAccessibilityHelp,
                     onExitRemoteMode: () => _setRemoteMode(false),
                   ),
